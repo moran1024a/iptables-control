@@ -83,16 +83,7 @@ def packet(conn, node, source="auto", op=None, status=None, *, observe=True, obs
         "generation": str(status.get("generation", node["applied_generation"])),
         "v": status.get("hash", node["reported_v"] or ""),
     }
-    result = fields(
-        node_sync.sync_report(
-            conn,
-            node,
-            data,
-            status.get("source_ip", ""),
-            observe=observe,
-            observe_only=observe_only,
-        )
-    )
+    result = node_sync.sync(conn, node, data, status.get("source_ip", ""), observe=observe, observe_only=observe_only)
     if observe and isinstance(status.get("forwarding"), dict):
         health = status["forwarding"]
         latest = database.get_node(conn, node["id"])
@@ -139,7 +130,7 @@ def acknowledge(conn, node, data, source="auto"):
         or any((type(p) is not int or not 1 <= p <= 65535 for p in held))
     ):
         raise errors.UserError("无效的保留端口")
-    result = fields(node_sync.sync_report(conn, node, payload, ""))
+    result = node_sync.sync(conn, node, payload, "")
     if result.get("result") == "confirmed":
         for port in held:
             conn.execute("INSERT OR IGNORE INTO retired_ports VALUES (?,?)", (node["id"], port))

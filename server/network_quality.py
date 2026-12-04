@@ -235,5 +235,6 @@ async def view(monitor, body, authorize=None):
     result = await monitor.hub.database(read)
     if result["pair"]:
         p = result["pair"]
-        monitor.extra[scope, ident, p["source"], p["target"]] = now + 60
+        # Replace, never mutate: database threads may be iterating the current dict.
+        monitor.extra = {**monitor.extra, (scope, ident, p["source"], p["target"]): now + 60}
     return result

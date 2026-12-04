@@ -74,7 +74,3 @@ def seal_bytes(key, req_tag, data):
     ek, mk = derive(key)
     msg = aes(ek, data)[8:]
     return base64.b64encode(msg + mac(mk, req_tag + msg)).decode()
-
-
-def seal(key, req_tag, text):
-    return seal_bytes(key, req_tag, text.encode())

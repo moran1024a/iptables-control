@@ -1,6 +1,6 @@
-import hashlib
 import json
 import agent_v3
+import errors
 import execution
 import configurations
 import topology
@@ -14,9 +14,8 @@ PROTOCOLS = ("tcp-connect-v1", "udp-echo-v1", "icmp-echo-v1")
 
 
 def fingerprint(value):
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()[:24]
+    # Stored as path_key: keep the 24-character form so recorded history still matches.
+    return probe_store.fingerprint(value)[:24]
 
 
 def sections(c, topo, nodes, configuration=None):
@@ -233,7 +232,6 @@ async def view(monitor, body, now, authorize=None):
         if selected is not None and (
             type(selected) is not int or selected not in {x["id"] for x in choices}
         ):
-            import errors
 
             raise errors.UserError("请选择此链路中的配置", "configuration")
         result, tags = [], {}

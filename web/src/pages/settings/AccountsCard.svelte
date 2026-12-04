@@ -1,6 +1,6 @@
 <script lang="ts">
   import Plus from '@lucide/svelte/icons/plus';
-  import { api, errorMessage, get, patch, post } from '$lib/api';
+  import { del, errorMessage, get, patch, post } from '$lib/api';
   import { confirm } from '$lib/confirm.svelte';
   import { FieldError, FormState } from '$lib/form.svelte';
   import { dateTime, gigabytes } from '$lib/format';
@@ -65,7 +65,7 @@
         }
       } else if (await confirm({ title: `删除子账户「${account.username}」？`, confirmLabel: '删除子账户', danger: true,
         body: '登录和订阅将立即失效。节点确认清除该账户的转发规则后，其链路、目标、配置和账户将永久删除。' })) {
-        await api('DELETE', `accounts/${account.id}`, { revision: account.revision });
+        await del(`accounts/${account.id}`, { revision: account.revision });
         toast.ok('已开始清理子账户');
         await list.refresh();
       }

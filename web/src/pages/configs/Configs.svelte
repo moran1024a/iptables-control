@@ -19,11 +19,11 @@
   import EmptyState from '$ui/EmptyState.svelte';
   import GroupDialog from '$ui/GroupDialog.svelte';
   import GroupedList from '$ui/GroupedList.svelte';
+  import Loading from '$ui/Loading.svelte';
   import Menu from '$ui/Menu.svelte';
   import SearchInput from '$ui/SearchInput.svelte';
   import Select from '$ui/Select.svelte';
   import SortList from '$ui/SortList.svelte';
-  import Spinner from '$ui/Spinner.svelte';
   import Page from '../../layout/Page.svelte';
   import ConfigRenameDialog from './ConfigRenameDialog.svelte';
   import ConfigRow from './ConfigRow.svelte';
@@ -183,7 +183,7 @@
     {#if list.error}
       <Alert tone="danger">{list.error}</Alert>
     {:else}
-      <div class="flex justify-center py-16 text-fg-subtle"><Spinner class="size-5" /></div>
+      <Loading />
     {/if}
   {:else if sorting}
     <p class="px-1 text-[0.8667rem] font-semibold">外部配置排序</p>

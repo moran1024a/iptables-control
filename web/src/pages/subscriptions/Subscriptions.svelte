@@ -9,7 +9,7 @@
   import Alert from '$ui/Alert.svelte';
   import Button from '$ui/Button.svelte';
   import EmptyState from '$ui/EmptyState.svelte';
-  import Spinner from '$ui/Spinner.svelte';
+  import Loading from '$ui/Loading.svelte';
   import Page from '../../layout/Page.svelte';
   import { configKey } from '../configs/model';
   import SubscriptionCard from './SubscriptionCard.svelte';
@@ -47,7 +47,7 @@
     {#if list.error}
       <Alert tone="danger">{list.error}</Alert>
     {:else}
-      <div class="flex justify-center py-16 text-fg-subtle"><Spinner class="size-5" /></div>
+      <Loading />
     {/if}
   {:else if !subscriptions.length}
     <div class="rounded-lg border border-dashed bg-surface">

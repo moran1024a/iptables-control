@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/url"
@@ -24,7 +23,7 @@ import (
 	"time"
 )
 
-const version = "0.6.3"
+const version = "0.7.0-rc.1"
 const tableName = "ictl_active"
 
 type M = map[string]any
@@ -219,7 +218,9 @@ func (a *Agent) lockedContext(ctx context.Context, fn func() error) error {
 	return fn()
 }
 func loadAgent(root, conf string) (*Agent, error) {
-	a := &Agent{root: root, proxyFile: filepath.Join(filepath.Dir(conf), "proxy.json"), usage: map[string]*Usage{}, autoUpdate: true}
+	// stateMu and maintenance are set here, before any goroutine starts, and never reassigned.
+	a := &Agent{root: root, proxyFile: filepath.Join(filepath.Dir(conf), "proxy.json"), usage: map[string]*Usage{}, autoUpdate: true,
+		stateMu: &sync.Mutex{}, maintenance: &maintenanceWork{}}
 	b, e := os.ReadFile(conf)
 	if e != nil {
 		return nil, e
@@ -438,8 +439,4 @@ func decodeJSON(b []byte) (map[string]any, error) {
 	d.UseNumber()
 	e := d.Decode(&v)
 	return v, e
-}
-func copyLimited(dst io.Writer, src io.Reader) error {
-	_, e := io.Copy(dst, io.LimitReader(src, 1024*1024))
-	return e
 }

@@ -14,9 +14,9 @@
   import { session } from '$lib/session.svelte';
   import { theme } from '$lib/theme.svelte';
   import Button from '$ui/Button.svelte';
+  import Loading from '$ui/Loading.svelte';
   import Tooltip from '$ui/Tooltip.svelte';
   import Logo from './Logo.svelte';
-  import Spinner from '$ui/Spinner.svelte';
   import Overview from '../pages/overview/Overview.svelte';
 
   // The landing page ships in the main bundle; every other page loads on first visit.
@@ -113,7 +113,7 @@
       {#if current}
         {#key current.page + failed}
           {#await current.load()}
-            <div class="flex justify-center py-24 text-fg-subtle"><Spinner class="size-5" /></div>
+            <Loading />
           {:then module}
             <module.default />
           {:catch}

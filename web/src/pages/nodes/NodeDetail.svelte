@@ -15,6 +15,7 @@
   import Button from '$ui/Button.svelte';
   import Card from '$ui/Card.svelte';
   import Disclosure from '$ui/Disclosure.svelte';
+  import Loading from '$ui/Loading.svelte';
   import Menu, { type MenuItem } from '$ui/Menu.svelte';
   import NodeStatusBadge from '$ui/NodeStatusBadge.svelte';
   import Spinner from '$ui/Spinner.svelte';
@@ -196,7 +197,7 @@
         {#snippet actions()}<Button size="sm" onclick={poll.refresh}>重试</Button>{/snippet}
       </Alert>
     {:else}
-      <div class="flex justify-center py-16 text-fg-subtle"><Spinner class="size-5" /></div>
+      <Loading />
     {/if}
   </Page>
 {:else}

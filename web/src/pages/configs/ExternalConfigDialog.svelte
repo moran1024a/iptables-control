@@ -1,7 +1,7 @@
 <script lang="ts">
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { untrack } from 'svelte';
-  import { api, ApiError, errorMessage, patch, post } from '$lib/api';
+  import { ApiError, errorMessage, patch, post } from '$lib/api';
   import { FormState, snapshot } from '$lib/form.svelte';
   import { toast } from '$lib/toast.svelte';
   import type { ExternalConfig, ExternalProtocol, ExternalSave, Group } from '$lib/types';
@@ -74,7 +74,7 @@
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const data = await api<Parsed>('POST', 'external-config-preview', { uri: text }, { signal: controller.signal });
+        const data = await post<Parsed>('external-config-preview', { uri: text }, { signal: controller.signal });
         if (controller.signal.aborted) return;
         preview = { state: 'ok', data };
         if (!manual) name = [...data.name].slice(0, 64).join('');

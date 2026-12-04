@@ -112,7 +112,7 @@ func TestQualityAuthenticatedUDPAndCancel(t *testing.T) {
 	port := conn.LocalAddr().(*net.UDPAddr).Port
 	finished := make(chan struct{})
 	go func() { serveQuality(ctx, conn, key); close(finished) }()
-	result := probeQuality(ctx, "127.0.0.1", port, key)
+	result := probeNetworkQuality(ctx, "127.0.0.1", port, key, "udp-echo-v1")
 	if result["status"] != "ok" || result["rtt"].(float64) < 0 {
 		t.Fatal(result)
 	}
@@ -168,7 +168,7 @@ func TestQualityDoesNotAcceptUnrelatedEcho(t *testing.T) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	result := probeQuality(ctx, "127.0.0.1", conn.LocalAddr().(*net.UDPAddr).Port, []byte("0123456789abcdef0123456789abcdef"))
+	result := probeNetworkQuality(ctx, "127.0.0.1", conn.LocalAddr().(*net.UDPAddr).Port, []byte("0123456789abcdef0123456789abcdef"), "udp-echo-v1")
 	if result["status"] == "ok" {
 		t.Fatal("unrelated echo accepted", result)
 	}
@@ -184,7 +184,7 @@ func TestQualitySocketYieldsToForwarding(t *testing.T) {
 	q := &qualityMonitor{listener: conn, listenerPort: port, listenerStatus: M{"id": "setup"}, send: func(M) error { return nil }}
 	a := &Agent{root: t.TempDir()}
 	// No firewall commands: the invalid config still exercises socket handover.
-	err = q.applyConfig(a, Config{Rules: []Rule{{Port: port, Protocol: "udp"}}})
+	err = q.applyContext(a, Config{Rules: []Rule{{Port: port, Protocol: "udp"}}}, context.Background())
 	if err == nil {
 		t.Fatal("expected invalid config")
 	}

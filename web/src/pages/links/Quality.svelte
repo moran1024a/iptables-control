@@ -4,19 +4,19 @@
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Unlink from '@lucide/svelte/icons/unlink';
   import { untrack } from 'svelte';
-  import { api, ApiError } from '$lib/api';
+  import { ApiError, post } from '$lib/api';
   import { clock } from '$lib/format';
   import { usePoll } from '$lib/poll.svelte';
   import { router } from '$lib/router.svelte';
   import { session } from '$lib/session.svelte';
   import type { LinkQuality, Range } from '$lib/types';
+  import Alert from '$ui/Alert.svelte';
+  import Button from '$ui/Button.svelte';
+  import EmptyState from '$ui/EmptyState.svelte';
+  import Segmented from '$ui/Segmented.svelte';
+  import Select from '$ui/Select.svelte';
+  import Spinner from '$ui/Spinner.svelte';
   import Page from '../../layout/Page.svelte';
-  import Alert from '../../ui/Alert.svelte';
-  import Button from '../../ui/Button.svelte';
-  import EmptyState from '../../ui/EmptyState.svelte';
-  import Segmented from '../../ui/Segmented.svelte';
-  import Select from '../../ui/Select.svelte';
-  import Spinner from '../../ui/Spinner.svelte';
   import { parseRange, RANGES, type Protocol } from './quality/model';
   import SectionCard from './quality/SectionCard.svelte';
 
@@ -43,7 +43,7 @@
 
   const request = (seconds: Range, configuration: number | null, signal: AbortSignal) =>
     // quiet: this endpoint answers 401 for "must change password" too, so the session is re-read below.
-    api<LinkQuality>('POST', 'quality', { scope: 'topologies', id, range: seconds, ...(configuration ? { configuration } : {}) }, { signal, quiet: true });
+    post<LinkQuality>('quality', { scope: 'topologies', id, range: seconds, ...(configuration ? { configuration } : {}) }, { signal, quiet: true });
 
   const poll = usePoll(
     async (signal) => {

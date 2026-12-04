@@ -1,23 +1,7 @@
 // Shapes of the panel API, transcribed from the server contract. Timestamps are epoch seconds unless noted.
 /* eslint-disable */
 
-export interface ApiErrorBody {
-  error: string;            // Chinese, user-presentable; show as is
-  field?: string | null;    // present (possibly null) on every UserError; absent on 401/403/404-route/429/content-type errors
-  must_change?: true;       // only on the 403 above
-}
-
-export type LoginBody = { username: string; password: string };
-export type LoginOk = { must_change: boolean };          // + Set-Cookie
-
-export type Me = { username: string; version: string; must_change: boolean };
-
-export type AccountBody = {
-  current_password: string;
-  username: string;      // required every time; /^[A-Za-z0-9_.@-]{1,32}$/ (trimmed)
-  password?: string;     // 8–128 chars; ""/absent = keep current, but REQUIRED while must_change
-};
-export type AccountOk = { username: string };
+export type Me = { username: string; version: string; must_change: boolean; admin: boolean };
 
 export type Epoch = number;                         // seconds
 export type Group = { id: number; name: string; builtin: 0 | 1 };      // builtin group cannot be deleted
@@ -176,14 +160,10 @@ export interface TrafficTotal { rule_id: number; protocol: 'tcp' | 'udp'; up: st
 export interface MetricWindow { time: Epoch; data: { samples: number; first_at: Epoch; last_at: Epoch;
   values: Partial<Record<'cpu_percent' | 'agent_rss' | 'memory_used_percent', { count: number; sum: number; min: number; max: number; mean: number }>> } }
 
-export type NodeEdit = Partial<Omit<NodeCreate, 'kind'>> & { kind?: 'forward' };   // only keys present are changed
-export type NodeEdited = { key: null; upstream: string[] };   // key is always null; upstream = names of nodes forwarding to this one, only when addr changed
+export type NodeEdited = { upstream: string[] };   // names of nodes forwarding to this one, only when addr changed
 
 export type NodeDeleted = { deleted: boolean };   // true: row removed now (never connected, or forced). false: marked `deleting`, disappears once the agent confirms
 
-export type QueryBody =
-  | { kind: 'inventory' | 'ports' | 'port_detail' | 'network' | 'rules' | 'logs' }
-  | { kind: 'connections' | 'diagnose'; rule_id: number };            // rule id from NodeDetail.rules
 /** 200 body is the agent's websocket frame verbatim. */
 export type QueryOk = { type: 'query_result'; id: string; session: string; data?: QueryData; error?: string };
 
@@ -313,15 +293,6 @@ export type FailoverStatus = {} | {
   attempts?: VertexId[][];         // candidate paths already tried
 };
 
-export interface PreviewBody {
-  graph: Graph;
-  layout_only?: boolean;     // lenient validation (incomplete graphs allowed) and auto-layout only
-  arrange?: boolean;         // return the auto-arranged graph instead of the normalized one
-  id?: number;               // existing topology id: keeps its current paths as "preferred"
-  entry?: VertexId;          // restrict to one entry (defaults to prefix[0])
-  prefix?: VertexId[];       // path chosen so far (interactive hop-by-hop selection)
-  required?: VertexId[];     // vertices the path must pass through
-}
 export type PreviewResult =
   | { graph: Graph }                                                   // layout_only
   | {
@@ -335,23 +306,9 @@ export type PreviewResult =
       warnings: { vertex: VertexId; message: string }[];
     };
 
-export interface TopologySave {
-  name: string;                    // required (1..64) unless switch_only
-  graph: Graph;                    // must be complete
-  revision?: number;               // REQUIRED and must match on update
-  group_id?: number | null;        // topology group; default: keep / default group
-  failover_enabled?: boolean;      // default: keep / false. Must be a real boolean
-  paths?: VertexId[][];            // explicit path per (entry,target) pair, <=64, one per pair; others get the best path
-  switch_only?: boolean;           // update only: change paths without touching the design
-  resume?: boolean;
-}
 export type TopologySaved =
   | { id: number; configurations: number; warnings: { vertex: VertexId; message: string }[] }
   | { id: number; changed: number; skipped: [] };          // switch_only: number of configurations re-pointed
-
-export type TopologyAction =
-  | { action: 'retry'; revision: number }                       // re-queue failed/waiting configurations and node syncs
-  | { action: 'failover'; enabled: boolean; revision: number }; // toggle automatic failover (bumps revision)
 
 export interface FailoverPreview {
   vertex: VertexId; node_id: number; revision: number;
@@ -425,8 +382,6 @@ export interface SubscriptionSave {
   reset_token?: boolean;                  // PATCH: issue a new token (old URL dies)
 }
 
-export type Kind = 'nodes' | 'targets' | 'topologies' | 'external_configurations';
-
 export interface Settings {
   failover_offline_seconds: number;      // 30..3600, default 60
   public_url: string;                    // "" or "http(s)://host[:port]"
@@ -437,9 +392,6 @@ export interface Settings {
 }
 
 export type Range = 900 | 3600 | 86400 | 604800;            // seconds; bucket step 10 / 60 / 300 / 1800
-export type QualityBody =
-  | { scope: 'topologies'; id: number; range?: Range; configuration?: number }              // per-configuration sections
-  | { scope: 'topologies'; id: number; range?: Range; source?: number; target?: number };   // node pair (mode chosen if either key is present)
 
 export interface LinkQuality {
   name: string;                                     // topology name
@@ -460,14 +412,6 @@ export interface LinkSeries extends History {
   note: string;                                     // reason when state != collecting
   path_key: string;                                 // identity of the currently measured path (24 hex)
 }
-
-export type PairQuality =
-  | { nodes: PairNode[]; pair: null; now: Epoch }                       // topology has < 2 nodes
-  | { nodes: PairNode[]; pair: Pair; now: Epoch; interval: 10;
-      adjacent: boolean;                                                // source,target consecutive in the topology's node list
-      series: (History & { protocol: 'udp-echo-v1' | 'icmp-echo-v1'; pair: Pair; state: LinkSeries['state']; note: string })[] };   // always 2
-export type PairNode = { id: number; name: string; mode: 'active' | 'passive' };   // nodes of this topology
-export interface Pair { id: number; source: number; target: number; source_addr: string; target_addr: string; port: number; protocol: string }
 
 export interface History {
   step: number;                    // bucket seconds

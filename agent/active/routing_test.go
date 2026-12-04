@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -64,7 +65,7 @@ func TestDiagnosticRouteKernel(t *testing.T) {
 		Route: "v2,192.0.2.3,198.51.100.3,target,-"}}}}
 	for _, route := range []string{"v2,192.0.2.3,198.51.100.3,target,-", "v2,198.18.0.7,198.51.100.3,target,-", "v2,198.18.0.7,-,-,-", ""} {
 		a.config.Rules[0].Route = route
-		result := a.query(M{"kind": "diagnose", "rule_id": 1})
+		result := a.queryContext(context.Background(), M{"kind": "diagnose", "rule_id": 1})
 		if result["reachable"] != true {
 			t.Fatal(result)
 		}

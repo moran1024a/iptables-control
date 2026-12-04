@@ -1,20 +1,21 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { ApiError, errorMessage, get, post } from '$lib/api';
+  import { ApiError, errorMessage, post } from '$lib/api';
   import { confirm } from '$lib/confirm.svelte';
   import { overlays } from '$lib/overlay.svelte';
   import { toast } from '$lib/toast.svelte';
   import { entryStyles } from '$lib/topology/colors';
   import { outgoing } from '$lib/topology/edit';
-  import { addressesOf, boxesOf, catalogOf, layerLabels, vertexName, vertexOf, worldOf } from '$lib/topology/model';
-  import { routeConnections, routeSpans } from '$lib/topology/routing';
+  import { addressesOf, boxesOf, catalogOf, layerLabels, vertexName, vertexOf, worldOf, type Point } from '$lib/topology/model';
+  import { arrowHead, routeConnections, routeSpans } from '$lib/topology/routing';
   import { geometrySignature, stableBy } from '$lib/topology/stable';
   import { changedHops, entriesThrough, flowingHops, pathSummary, routesOf, spansOf, usedPorts, type RuntimeRoute } from '$lib/topology/runtime';
-  import type { FailoverPreview, Graph, PreviewResult, Topology, TopologyResources, TopologySaved, VertexId } from '$lib/types';
+  import type { Graph, PreviewResult, Topology, TopologyResources, TopologySaved, VertexId } from '$lib/types';
   import Button from '$ui/Button.svelte';
   import LinkStateBadge from '$ui/LinkStateBadge.svelte';
   import './canvas.css';
-  import FailoverPanel, { type PreviewState } from './FailoverPanel.svelte';
+  import FailoverPanel from './FailoverPanel.svelte';
+  import { FailoverPreviewer } from './failover.svelte';
   import GraphCard, { type CardBadge, type CardMark } from './GraphCard.svelte';
   import Viewport from './Viewport.svelte';
   import ZoomTools from './ZoomTools.svelte';
@@ -62,7 +63,6 @@
   let working = $state(false);
   let choice = $state.raw<Choice | null>(null);
   let hovered = $state<VertexId | null>(null);
-  let preview = $state.raw<PreviewState | null>(null);
   let coarse = $state(false);
   const locked = $derived(busy || working || deleting);
 
@@ -159,7 +159,7 @@
       toast.info('无需切换');
       return;
     }
-    closePreview();
+    failover.close();
     const ok = await confirm({
       title: '切换线路',
       body: `让以下 ${changes.length} 项配置改经「${nameOf(id)}」转发？节点确认后生效。`,
@@ -192,7 +192,7 @@
       return;
     }
     if (v.kind === 'entry') void startChoice(id);
-    else if (v.kind === 'node' && coarse && !v.runtime_only) openPreview(id, true);
+    else if (v.kind === 'node' && coarse && !v.runtime_only) failover.open(id, true);
     else if (v.kind === 'node' || v.kind === 'direct') void quickSwitch(id);
   }
 
@@ -202,7 +202,7 @@
       toast.info('已从设计中移除，等待旧路径清理');
       return;
     }
-    closePreview();
+    failover.close();
     await advance(entry, [entry], false);
   }
 
@@ -223,10 +223,6 @@
 
   // ---- failover preview -----------------------------------------------------------------------------------------
 
-  let openTimer: ReturnType<typeof setTimeout> | undefined;
-  let closeTimer: ReturnType<typeof setTimeout> | undefined;
-  let request = 0;
-
   function place(id: VertexId) {
     const box = boxes.get(id);
     const el = viewportEl;
@@ -238,61 +234,24 @@
     if (x + width > el.clientWidth - 8) x = left.x - width - 10;
     return { left: Math.max(8, Math.min(x, el.clientWidth - width - 8)), top: Math.max(8, Math.min(right.y, el.clientHeight - 260)) };
   }
-
-  function openPreview(id: VertexId, pinned = false) {
-    clearTimeout(closeTimer);
-    if (preview?.vertex === id) return;
-    preview = { vertex: id, pinned, loading: true, data: null, error: '', selected: 0, at: 0, ...place(id) };
-    void loadPreview();
-  }
-
-  async function loadPreview() {
-    const current = preview;
-    if (!current) return;
-    const mine = ++request;
-    const revision = link.revision;
-    preview = { ...current, loading: true };
-    try {
-      const data = await get<FailoverPreview>(`topologies/${link.id}/failover-preview?vertex=${encodeURIComponent(current.vertex)}&revision=${revision}`, { timeout: 5000 });
-      if (mine !== request || !preview || data.revision !== untrack(() => link.revision)) return;
-      preview = { ...preview, loading: false, data, error: '', selected: Math.min(preview.selected, Math.max(0, data.paths.length - 1)), at: Date.now() };
-    } catch (err) {
-      if (mine !== request || !preview) return;
-      preview = { ...preview, loading: false, data: null, at: Date.now(), error: err instanceof ApiError && err.status === 409 ? '拓扑已变化，等待刷新' : errorMessage(err) };
-    }
-  }
-
-  function closePreview() {
-    clearTimeout(openTimer);
-    clearTimeout(closeTimer);
-    request++;
-    preview = null;
-  }
+  const failover = new FailoverPreviewer(() => link, place);
+  const preview = $derived(failover.state);
 
   function hover(id: VertexId, inside: boolean) {
     if (inside) hovered = id;
     else if (hovered === id) hovered = null;
-    if (coarse || preview?.pinned) return;
-    clearTimeout(openTimer);
+    if (coarse) return;
     const v = vertexOf(g, id);
-    if (inside && v?.kind === 'node' && !v.runtime_only && !choice && !locked) {
-      clearTimeout(closeTimer);
-      if (preview?.vertex !== id) openTimer = setTimeout(() => openPreview(id), 250);
-    } else if (!inside && preview) {
-      clearTimeout(closeTimer);
-      closeTimer = setTimeout(closePreview, 160);
-    }
+    failover.hover(id, inside, v?.kind === 'node' && !v.runtime_only && !choice && !locked);
   }
 
   // Every poll delivers a new link object: refresh an open preview when it is older than 2 s.
   $effect(() => {
     void link;
-    untrack(() => {
-      if (preview && !preview.loading && Date.now() - preview.at > 2000) void loadPreview();
-    });
+    untrack(failover.refresh);
   });
   $effect(() => {
-    if (choice || locked) untrack(closePreview);
+    if (choice || locked) untrack(failover.close);
   });
 
   const candidate = $derived(preview?.data?.paths[preview.selected] ?? null);
@@ -307,7 +266,7 @@
   function keydown(event: KeyboardEvent) {
     if (event.key !== 'Escape' || overlays.open) return;
     if (choice) choice = null;
-    else if (preview) closePreview();
+    else if (preview) failover.close();
     else if (fullscreen) fullscreen = false;
     else return;
     event.preventDefault();
@@ -316,14 +275,11 @@
     coarse = event.pointerType === 'touch';
     if (preview && !(event.target instanceof Element && event.target.closest('[data-failover]'))) {
       const card = event.target instanceof Element ? event.target.closest('[data-vertex]') : null;
-      if (!card || card.getAttribute('data-vertex') !== preview.vertex) closePreview();
+      if (!card || card.getAttribute('data-vertex') !== preview.vertex) failover.close();
     }
   }
-  const arrow = (points: [number, number][], height: number) => {
-    const [x, y] = points[points.length - 1];
-    const h = Math.max(3, height) / 2 + 1.2;
-    return `M ${x - 7} ${y - h} L ${x} ${y} L ${x - 7} ${y + h} Z`;
-  };
+  /** The head grows with the wire it ends. */
+  const arrow = (points: Point[], height: number) => arrowHead(points, Math.max(3, height) / 2 + 1.2);
 </script>
 
 <svelte:window onkeydown={keydown} onpointerdowncapture={pointerdown} />
@@ -373,7 +329,7 @@
     <ZoomTools {viewport} {scale} bind:fullscreen />
   </div>
 
-  <Viewport bind:this={viewport} bind:el={viewportEl} bind:scale name={String(link.id)} {bounds} class="flex-1" onmove={() => !preview?.pinned && closePreview()}>
+  <Viewport bind:this={viewport} bind:el={viewportEl} bind:scale name={String(link.id)} {bounds} class="flex-1" onmove={() => !preview?.pinned && failover.close()}>
     <svg class="pointer-events-none absolute top-0 left-0 overflow-visible" width="1" height="1" aria-hidden="true">
       {#each wires as wire (wire.key)}
         {#if !covered.has(wire.key)}
@@ -463,10 +419,10 @@
           pathText={(path) => pathSummary(path, preview?.data?.graph ?? g, cat).full}
           sheet={coarse}
           canSwitch={preview.pinned && !locked}
-          onselect={(index) => preview && (preview = { ...preview, selected: index })}
-          onenter={() => clearTimeout(closeTimer)}
-          onleave={() => !preview?.pinned && (closeTimer = setTimeout(closePreview, 160))}
-          onclose={closePreview}
+          onselect={failover.select}
+          onenter={failover.stay}
+          onleave={failover.leave}
+          onclose={failover.close}
           onswitch={() => preview && quickSwitch(preview.vertex)}
         />
       {/if}

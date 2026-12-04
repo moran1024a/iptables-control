@@ -471,4 +471,10 @@ export function elbow(start: Point, end: Point): string {
   return roundedPath([start, [x, start[1]], [x, end[1]], end]);
 }
 
+/** Filled arrow head at the last point of a wire, pointing right; `half` is half its height. */
+export function arrowHead(points: Point[], half = 3.5): string {
+  const [x, y] = points[points.length - 1];
+  return `M ${x - 7} ${y - half} L ${x} ${y} L ${x - 7} ${y + half} Z`;
+}
+
 export type { Edge };

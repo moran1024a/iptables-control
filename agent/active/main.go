@@ -73,20 +73,11 @@ func keepControlAlive(ctx context.Context, ws *websocket.Conn, send func(M) erro
 }
 
 func (a *Agent) session(ctx context.Context) error {
-	a.initRuntime()
-	client, closeClient, err := a.controlClient(ctx)
+	ws, closeConn, err := a.dialControl(ctx)
 	if err != nil {
 		return err
 	}
-	defer closeClient()
-	headers := http.Header{}
-	headers.Set("Authorization", "Bearer "+a.key)
-	ws, _, e := websocket.Dial(ctx, "wss"+strings.TrimPrefix(a.url, "https")+"/v3/ws", &websocket.DialOptions{HTTPHeader: headers, HTTPClient: client})
-	if e != nil {
-		return e
-	}
-	defer ws.CloseNow()
-	ws.SetReadLimit(1024 * 1024)
+	defer closeConn()
 	child, stop := context.WithCancel(ctx)
 	defer stop()
 	session := ""
@@ -103,24 +94,9 @@ func (a *Agent) session(ctx context.Context) error {
 		defer cancel()
 		return ws.Write(writeCtx, websocket.MessageText, b)
 	}
-	send := write
-	a.stateMu.Lock()
-	current := a.config
-	a.stateMu.Unlock()
-	if e = send(M{"type": "hello", "protocol": 3, "version": version, "auto_update": a.autoUpdate, "installation_id": a.installation, "boot_id": a.boot, "generation": current.Generation, "hash": current.Hash, "capabilities": []string{"address_routing", "nftables", "traffic", "metrics", "ports", "queries", "network_quality", "network_quality_icmp", "network_quality_tcp", "forwarding_health"}}); e != nil {
-		return e
+	if session, err = a.handshake(ctx, ws, write); err != nil {
+		return err
 	}
-	helloCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	_, b, e := ws.Read(helloCtx)
-	cancel()
-	if e != nil {
-		return e
-	}
-	welcome, e := decodeJSON(b)
-	if e != nil || welcome["type"] != "welcome" {
-		return errors.New("无效握手响应")
-	}
-	session, _ = welcome["session"].(string)
 	receive := make(chan M, 64)
 	fail := make(chan error, 1)
 	queryCtx, stopQueries := context.WithCancel(child)
@@ -181,76 +157,21 @@ func (a *Agent) session(ctx context.Context) error {
 				// means it failed, so try again soon instead of once an hour.
 				if a.autoUpdate && time.Since(lastUpdate) > updateRetry {
 					lastUpdate = time.Now()
-					go func() {
-						runCtx, cancel := context.WithTimeout(child, 10*time.Second)
-						defer cancel()
-						cmd := exec.CommandContext(runCtx, "systemd-run", "--quiet", "--collect", "--unit=ictl-agent-update", "--", "/usr/local/bin/ictl", "--auto-update")
-						if err := cmd.Run(); err != nil {
-							log.Printf("自动更新未启动: %v", err)
-						}
-					}()
+					go startUpdate(child)
 				}
 			case "quiesce":
 				stopQuality()
 				stopQueries()
-				resume := a.maintenance.foreground()
-				a.stateMu.Lock()
-				err := atomicBytes(a.path("paused"), []byte("manual confirmation required\n"), 0600)
-				if err == nil {
-					sampleCtx, cancel := context.WithTimeout(child, 5*time.Second)
-					a.prepareCtx = sampleCtx
-					_ = a.lockedContext(sampleCtx, a.sample)
-					a.prepareCtx = nil
-					cancel()
-				}
-				a.stateMu.Unlock()
-				resume()
-				if err != nil {
+				if err := a.pause(child); err != nil {
 					return err
 				}
 				_ = send(M{"type": "quiesced"})
 				_ = ws.Close(websocket.StatusNormalClosure, "paused")
 				return nil
 			case "config":
-				started := time.Now()
-				raw, _ := json.Marshal(msg)
-				var c Config
-				if err := json.Unmarshal(raw, &c); err != nil {
+				if err := a.applyControlConfig(child, msg, monitor, ledger, send); err != nil {
 					return err
 				}
-				for i := range c.Rules {
-					if c.Rules[i].Protocol == "" {
-						c.Rules[i].Protocol = "both"
-					}
-				}
-				resume := a.maintenance.foreground()
-				a.stateMu.Lock()
-				a.stateError = ""
-				applyCtx, cancel := context.WithTimeout(child, 60*time.Second)
-				err := monitor.applyContext(a, c, applyCtx)
-				cancel()
-				text := ""
-				if err != nil {
-					text = err.Error()
-					a.stateError = text
-				}
-				held := a.heldPorts()
-				var finalRows []Usage
-				if len(c.Rules) == 0 {
-					finalRows = a.traffic()
-				}
-				a.stateMu.Unlock()
-				resume()
-				// Empty configurations can delete the online identity; seal final traffic first.
-				if len(finalRows) > 0 {
-					if err := ledger.send(finalRows, send); err != nil {
-						return err
-					}
-				}
-				if err := send(M{"type": "apply_result", "op": msg["op"], "generation": c.Generation, "hash": c.Hash, "mode": "active", "ok": text == "", "error": text, "version": version, "held_ports": held}); err != nil {
-					return err
-				}
-				log.Printf("配置 generation=%d 完成，耗时=%s，成功=%t", c.Generation, time.Since(started).Round(time.Millisecond), text == "")
 				markReady()
 			case "apply_ack", "ready":
 				markReady()
@@ -266,21 +187,7 @@ func (a *Agent) session(ctx context.Context) error {
 				snapshot := a.snapshot()
 				monitor.probeWithAgent(&snapshot, msg)
 			case "query":
-				select {
-				case queries <- struct{}{}:
-					snapshot := a.snapshot()
-					body, _ := msg["query"].(map[string]any)
-					id := msg["id"]
-					go func() {
-						defer func() { <-queries }()
-						result := snapshot.queryContext(queryCtx, body)
-						if child.Err() == nil {
-							_ = report(M{"type": "query_result", "id": id, "data": result})
-						}
-					}()
-				default:
-					_ = report(M{"type": "query_result", "id": msg["id"], "error": "查询并发已满"})
-				}
+				a.startQuery(queryCtx, child, msg, queries, report)
 			case "error":
 				return fmt.Errorf("服务端: %v", msg["error"])
 			}
@@ -288,9 +195,138 @@ func (a *Agent) session(ctx context.Context) error {
 	}
 }
 
+// dialControl opens the control WebSocket; the returned function closes it
+// and then the control client.
+func (a *Agent) dialControl(ctx context.Context) (*websocket.Conn, func(), error) {
+	client, closeClient, err := a.controlClient(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	headers := http.Header{}
+	headers.Set("Authorization", "Bearer "+a.key)
+	ws, _, err := websocket.Dial(ctx, "wss"+strings.TrimPrefix(a.url, "https")+"/v3/ws", &websocket.DialOptions{HTTPHeader: headers, HTTPClient: client})
+	if err != nil {
+		closeClient()
+		return nil, nil, err
+	}
+	ws.SetReadLimit(1024 * 1024)
+	return ws, func() { ws.CloseNow(); closeClient() }, nil
+}
+
+// handshake sends hello and returns the session identifier from welcome.
+func (a *Agent) handshake(ctx context.Context, ws *websocket.Conn, write func(M) error) (string, error) {
+	a.stateMu.Lock()
+	current := a.config
+	a.stateMu.Unlock()
+	if err := write(M{"type": "hello", "protocol": 3, "version": version, "auto_update": a.autoUpdate, "installation_id": a.installation, "boot_id": a.boot, "generation": current.Generation, "hash": current.Hash, "capabilities": []string{"address_routing", "nftables", "traffic", "metrics", "ports", "queries", "network_quality", "network_quality_icmp", "network_quality_tcp", "forwarding_health"}}); err != nil {
+		return "", err
+	}
+	helloCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	_, b, err := ws.Read(helloCtx)
+	cancel()
+	if err != nil {
+		return "", err
+	}
+	welcome, err := decodeJSON(b)
+	if err != nil || welcome["type"] != "welcome" {
+		return "", errors.New("无效握手响应")
+	}
+	session, _ := welcome["session"].(string)
+	return session, nil
+}
+
+func startUpdate(ctx context.Context) {
+	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, "systemd-run", "--quiet", "--collect", "--unit=ictl-agent-update", "--", "/usr/local/bin/ictl", "--auto-update")
+	if err := cmd.Run(); err != nil {
+		log.Printf("自动更新未启动: %v", err)
+	}
+}
+
+// pause persists the manual pause and seals the counters before the session ends.
+func (a *Agent) pause(ctx context.Context) error {
+	resume := a.maintenance.foreground()
+	defer resume()
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	err := atomicBytes(a.path("paused"), []byte("manual confirmation required\n"), 0600)
+	if err == nil {
+		sampleCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		a.prepareCtx = sampleCtx
+		_ = a.lockedContext(sampleCtx, a.sample)
+		a.prepareCtx = nil
+		cancel()
+	}
+	return err
+}
+
+// applyControlConfig applies a configuration from the server and sends its
+// receipt; a failed apply is reported to the server, not returned.
+func (a *Agent) applyControlConfig(ctx context.Context, msg M, monitor *qualityMonitor, ledger *trafficLedger, send func(M) error) error {
+	started := time.Now()
+	raw, _ := json.Marshal(msg)
+	var c Config
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return err
+	}
+	for i := range c.Rules {
+		if c.Rules[i].Protocol == "" {
+			c.Rules[i].Protocol = "both"
+		}
+	}
+	resume := a.maintenance.foreground()
+	a.stateMu.Lock()
+	a.stateError = ""
+	applyCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	err := monitor.applyContext(a, c, applyCtx)
+	cancel()
+	text := ""
+	if err != nil {
+		text = err.Error()
+		a.stateError = text
+	}
+	held := a.heldPorts()
+	var finalRows []Usage
+	if len(c.Rules) == 0 {
+		finalRows = a.traffic()
+	}
+	a.stateMu.Unlock()
+	resume()
+	// Empty configurations can delete the online identity; seal final traffic first.
+	if len(finalRows) > 0 {
+		if err := ledger.send(finalRows, send); err != nil {
+			return err
+		}
+	}
+	if err := send(M{"type": "apply_result", "op": msg["op"], "generation": c.Generation, "hash": c.Hash, "mode": "active", "ok": text == "", "error": text, "version": version, "held_ports": held}); err != nil {
+		return err
+	}
+	log.Printf("配置 generation=%d 完成，耗时=%s，成功=%t", c.Generation, time.Since(started).Round(time.Millisecond), text == "")
+	return nil
+}
+
+// startQuery runs a read-only query on a snapshot, at most two at a time.
+func (a *Agent) startQuery(queryCtx, sessionCtx context.Context, msg M, queries chan struct{}, report func(M) error) {
+	select {
+	case queries <- struct{}{}:
+		snapshot := a.snapshot()
+		body, _ := msg["query"].(map[string]any)
+		id := msg["id"]
+		go func() {
+			defer func() { <-queries }()
+			result := snapshot.queryContext(queryCtx, body)
+			if sessionCtx.Err() == nil {
+				_ = report(M{"type": "query_result", "id": id, "data": result})
+			}
+		}()
+	default:
+		_ = report(M{"type": "query_result", "id": msg["id"], "error": "查询并发已满"})
+	}
+}
+
 // Local counters and DNS/rule maintenance must continue during a control outage.
 func (a *Agent) maintain(ctx context.Context, interval time.Duration) {
-	a.initRuntime()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	count := 0
@@ -366,7 +402,6 @@ func (a *Agent) daemon(ctx context.Context) error {
 			log.Print(e)
 		}
 	}
-	a.initRuntime()
 	localCtx, stopLocal := context.WithCancel(ctx)
 	localDone := make(chan struct{})
 	go func() { defer close(localDone); a.maintain(localCtx, 10*time.Second) }()

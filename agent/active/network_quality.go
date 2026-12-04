@@ -86,10 +86,6 @@ func serveQuality(ctx context.Context, conn *net.UDPConn, key []byte) {
 	}
 }
 
-func probeQuality(ctx context.Context, host string, port int, key []byte) M {
-	return probeNetworkQuality(ctx, host, port, key, "udp-echo-v1")
-}
-
 // RFC 792 Echo uses a checksum, identifier, sequence and an echoed payload.
 // A fresh random payload prevents an unrelated or delayed reply becoming a sample.
 func icmpChecksum(b []byte) uint16 {
@@ -278,9 +274,6 @@ func (q *qualityMonitor) setup(a *Agent, body M) {
 
 // Stop a probe socket before applying a newly assigned forwarding port. Forwarding
 // wins even if a disable/port-change message and a config arrive in reverse order.
-func (q *qualityMonitor) applyConfig(a *Agent, c Config) error {
-	return q.applyContext(a, c, context.Background())
-}
 func (q *qualityMonitor) applyContext(a *Agent, c Config, ctx context.Context) error {
 	q.mu.Lock()
 	q.applying = true
@@ -386,10 +379,6 @@ func (q *qualityMonitor) run() {
 			}
 		}
 	}
-}
-
-func (q *qualityMonitor) probe(body M) {
-	q.probeWithAgent(nil, body)
 }
 
 func (q *qualityMonitor) probeWithAgent(a *Agent, body M) {
