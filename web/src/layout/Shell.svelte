@@ -8,6 +8,7 @@
   import Settings from '@lucide/svelte/icons/settings';
   import Sun from '@lucide/svelte/icons/sun';
   import Crosshair from '@lucide/svelte/icons/crosshair';
+  import Users from '@lucide/svelte/icons/users';
   import Waypoints from '@lucide/svelte/icons/waypoints';
   import type { Component } from 'svelte';
   import { href, router } from '$lib/router.svelte';
@@ -21,16 +22,19 @@
 
   // The landing page ships in the main bundle; every other page loads on first visit.
   type Loader = () => Promise<{ default: Component }>;
-  type Entry = { page: string; label: string; icon: Component<{ class?: string }>; load: Loader };
-  const pages: Entry[] = [
+  /** `admin`: shown to the administrator only; for a subaccount the page does not exist. */
+  type Entry = { page: string; label: string; icon: Component<{ class?: string }>; load: Loader; admin?: boolean };
+  const entries: Entry[] = [
     { page: 'overview', label: '总览', icon: LayoutDashboard, load: async () => ({ default: Overview }) },
     { page: 'nodes', label: '节点', icon: Server, load: () => import('../pages/nodes/Nodes.svelte') },
     { page: 'targets', label: '目标', icon: Crosshair, load: () => import('../pages/targets/Targets.svelte') },
     { page: 'routes', label: '链路', icon: Waypoints, load: () => import('../pages/links/Links.svelte') },
     { page: 'configs', label: '配置', icon: FileKey, load: () => import('../pages/configs/Configs.svelte') },
     { page: 'subscriptions', label: '订阅', icon: Rss, load: () => import('../pages/subscriptions/Subscriptions.svelte') },
+    { page: 'accounts', label: '用户', icon: Users, load: () => import('../pages/accounts/Accounts.svelte'), admin: true },
     { page: 'settings', label: '设置', icon: Settings, load: () => import('../pages/settings/Settings.svelte') },
   ];
+  const pages = $derived(entries.filter((entry) => !entry.admin || session.admin));
   const current = $derived(pages.find((entry) => entry.page === router.page));
   let failed = $state('');
 
@@ -137,7 +141,7 @@
       <a
         href={href(entry.page)}
         aria-current={active ? 'page' : undefined}
-        class="flex flex-1 flex-col items-center justify-center gap-0.5 text-2xs font-medium {active ? 'text-accent-text' : 'text-fg-muted'}"
+        class="flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-2xs font-medium {active ? 'text-accent-text' : 'text-fg-muted'}"
       >
         <entry.icon class="size-[1.15rem]" />
         {entry.label}

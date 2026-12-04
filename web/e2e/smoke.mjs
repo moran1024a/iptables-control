@@ -162,7 +162,9 @@ try {
   await page.getByText(version, { exact: true }).first().waitFor();
 
   step = 'subaccount';
-  await page.getByRole('button', { name: '新建子账户' }).click();
+  await page.getByRole('link', { name: '打开用户' }).click();
+  await heading('用户').waitFor();
+  await page.getByRole('button', { name: '新建子账户' }).first().click();
   const accountDialog = page.getByRole('dialog', { name: '新建子账户' });
   await accountDialog.getByLabel('用户名').fill('smoke-member');
   await accountDialog.getByRole('button', { name: '生成', exact: true }).click();
@@ -173,16 +175,34 @@ try {
   expiry.setDate(expiry.getDate() + 7);
   const localExpiry = new Date(expiry.getTime() - expiry.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
   await accountDialog.getByLabel('到期时间').fill(localExpiry);
-  await accountDialog.getByLabel('配置数量上限').fill('2');
   await accountDialog.getByRole('checkbox', { name: /香港入口/ }).check();
-  await accountDialog.getByLabel('香港入口 流量额度（GB）').fill('10');
   await accountDialog.getByRole('checkbox', { name: /东京中转/ }).check();
-  await accountDialog.getByLabel('隐藏 东京中转 地址', { exact: true }).check();
   await accountDialog.getByRole('button', { name: '保存' }).click();
-  await page.getByText('smoke-member', { exact: true }).waitFor();
+  await heading('smoke-member').waitFor();
+  assert(/#\/accounts\/\d+$/.test(page.url()), 'new account opens its detail page');
+  const section = (name) => page.locator('section').filter({ has: page.getByRole('heading', { name, exact: true }) });
+  await section('基本信息').getByLabel('配置数量上限').fill('2');
+  await section('基本信息').getByRole('button', { name: '保存' }).click();
+  await section('节点与额度').getByLabel('香港入口 流量额度（GB）').fill('10');
+  await section('节点与额度').getByLabel('隐藏 东京中转 地址', { exact: true }).check();
+  // Waits until the first save and its reload are done, then saves the second section.
+  await section('节点与额度').getByRole('button', { name: '保存' }).click();
+  await section('节点与额度').getByRole('button', { name: '取消' }).waitFor({ state: 'detached' });
   const accounts = await (await page.request.get(server.url + 'api/accounts')).json();
-  assert(accounts.accounts.find((a) => a.username === 'smoke-member')?.expires_at === Math.floor(expiry.getTime() / 1000),
-    'account expiry is saved in epoch seconds');
+  const saved = accounts.accounts.find((a) => a.username === 'smoke-member');
+  const nodeId = (name) => accounts.nodes.find((n) => n.name === name)?.id;
+  assert(saved?.expires_at === Math.floor(expiry.getTime() / 1000), 'account expiry is saved in epoch seconds');
+  assert(saved.max_configs === 2 && saved.traffic[nodeId('香港入口')]?.limit_gb === 10 && saved.hidden_node_ids.includes(nodeId('东京中转')),
+    'both detail sections are saved');
+  assert((await page.request.post(server.url + 'api/accounts', { data: { username: 'smoke-other', password: 'smoke-other-password' } })).ok(),
+    'second account for the search');
+  await page.getByRole('link', { name: '用户', exact: true }).first().click();
+  await heading('用户').waitFor();
+  const accountRows = page.getByRole('list', { name: '子账户' }).getByRole('listitem');
+  await accountRows.filter({ hasText: 'smoke-other' }).waitFor();
+  await page.getByPlaceholder('搜索用户名').fill('SMOKE-M');
+  await accountRows.filter({ hasText: 'smoke-other' }).waitFor({ state: 'detached' });
+  assert((await accountRows.count()) === 1 && (await accountRows.filter({ hasText: 'smoke-member' }).count()) === 1, 'search narrows the list to the member');
   const member = await browser.newPage();
   try {
     await member.goto(server.url);
@@ -208,6 +228,9 @@ try {
     await member.evaluate(() => (location.hash = '#/settings'));
     await member.getByRole('heading', { name: '账号', exact: true }).waitFor();
     assert(!(await member.getByRole('button', { name: '新建子账户' }).count()), 'subaccount cannot manage accounts');
+    assert(!(await member.locator('a[href="#/accounts"]').count()), 'subaccount has no 用户 menu');
+    await member.evaluate(() => (location.hash = '#/accounts'));
+    await member.getByRole('heading', { name: '总览', level: 1 }).waitFor();
     await member.evaluate(() => (location.hash = '#/routes/new'));
     await member.getByRole('heading', { name: '资源库' }).waitFor();
     await member.getByRole('tab', { name: '入口', exact: true }).click();
@@ -221,15 +244,15 @@ try {
 
   step = 'admin login as member';
   const memberRow = page.getByRole('listitem').filter({ hasText: 'smoke-member' });
-  const settingsTab = await context.newPage();
-  await settingsTab.goto(server.url + '#/settings');
-  await settingsTab.getByRole('button', { name: '新建子账户' }).waitFor();
+  const accountsTab = await context.newPage();
+  await accountsTab.goto(server.url + '#/accounts');
+  await accountsTab.getByRole('button', { name: '新建子账户' }).first().waitFor();
   await memberRow.getByRole('button', { name: '以此账户登录' }).click();
   await page.getByRole('dialog').getByRole('button', { name: '切换登录' }).click();
   await heading('总览').waitFor();
-  await settingsTab.locator('aside').getByText('smoke-member', { exact: true }).waitFor();
-  assert(!(await settingsTab.getByRole('button', { name: '新建子账户' }).count()), 'other tab drops admin controls');
-  await settingsTab.close();
+  await accountsTab.locator('aside').getByText('smoke-member', { exact: true }).waitFor();
+  assert(!(await accountsTab.getByRole('button', { name: '新建子账户' }).count()), 'other tab drops admin controls');
+  await accountsTab.close();
   const me = await (await page.request.get(server.url + 'api/me')).json();
   assert(me.username === 'smoke-member' && !me.admin, 'browser uses an ordinary member session');
   await page.getByRole('button', { name: '退出登录' }).first().click();
@@ -239,10 +262,12 @@ try {
   await heading('总览').waitFor();
 
   step = 'delete subaccount';
-  await go('#/settings');
-  await memberRow.getByRole('button', { name: '删除' }).click();
+  await go('#/accounts');
+  await memberRow.getByRole('button', { name: '更多操作' }).click();
+  await page.getByRole('menuitem', { name: '删除' }).click();
   await page.getByRole('dialog').getByRole('button', { name: '取消' }).click();
-  await memberRow.getByRole('button', { name: '删除' }).click();
+  await memberRow.getByRole('button', { name: '更多操作' }).click();
+  await page.getByRole('menuitem', { name: '删除' }).click();
   await page.getByRole('dialog').getByRole('button', { name: '删除子账户' }).click();
   await memberRow.waitFor({ state: 'detached' });
 
@@ -252,10 +277,12 @@ try {
 
   step = 'mobile layout';
   await page.setViewportSize({ width: 390, height: 800 });
-  await go('#/routes');
-  await heading('链路').waitFor();
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  assert(overflow <= 1, `no horizontal overflow on a phone (got ${overflow}px)`);
+  for (const [hash, title] of [['#/routes', '链路'], ['#/accounts', '用户']]) {
+    await go(hash);
+    await heading(title).waitFor();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert(overflow <= 1, `no horizontal overflow on a phone at ${hash} (got ${overflow}px)`);
+  }
   await page.setViewportSize({ width: 1366, height: 900 });
 
   step = 'sign out';
