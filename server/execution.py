@@ -625,9 +625,8 @@ def retry(c, ident):
 
 
 class Monitor:
-    def __init__(self, hub):
-        import failover
-        self.failover = failover.Engine()
+    def __init__(self, hub, failover_engine):
+        self.failover = failover_engine
         self.hub = hub
         self.task = None
         self.event = asyncio.Event()
@@ -648,15 +647,4 @@ class Monitor:
             try:
                 await asyncio.wait_for(self.event.wait(), 1)
             except asyncio.TimeoutError:
-                pass
-
-    def start(self):
-        self.task = asyncio.create_task(self.run())
-
-    async def stop(self):
-        if self.task:
-            self.task.cancel()
-            try:
-                await self.task
-            except asyncio.CancelledError:
                 pass

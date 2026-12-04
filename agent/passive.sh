@@ -4,7 +4,7 @@
 set -u
 umask 077
 
-VERSION="0.6.3"
+VERSION="0.7.0-rc.1"
 BIN="/usr/local/lib/ictl/passive.sh"
 CONF_DIR="/etc/ictl"
 CONF="$CONF_DIR/agent.conf"
@@ -1222,7 +1222,7 @@ cycle() {
   fi
   generation="$(response_field generation)" mode="$(response_field mode)" hash="$(response_field v)"
   if [ "$SOURCE" = wake ] && [ "$mode" != passive ]; then NET=bad; save_state; return 1; fi
-  config="$(sed -n '/^v=/,$p' <<< "$RESPONSE" | sed '/^update=/d;/^$/d')"
+  config="$(sed -n '/^v=/,$p' <<< "$RESPONSE" | sed '/^$/d')"
   if [[ ! "$generation" =~ ^[1-9][0-9]{0,14}$ ]] || [[ "$mode" != active && "$mode" != passive ]] || ! valid_config "$config" ||
       [ "$(printf '%s' "$(tail -n +2 <<< "$config")" | sha256_hex | cut -c1-12)" != "$hash" ]; then
     NET=bad; save_state; return 1

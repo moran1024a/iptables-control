@@ -33,16 +33,6 @@ func (w *maintenanceWork) begin(parent context.Context) (context.Context, func()
 	w.cancel = cancel
 	return ctx, func() { w.mu.Lock(); cancel(); w.cancel = nil; w.mu.Unlock() }, true
 }
-func (a *Agent) initRuntime() {
-	if a.stateMu == nil {
-		a.stateMu = &sync.Mutex{}
-	}
-	a.stateMu.Lock()
-	defer a.stateMu.Unlock()
-	if a.maintenance == nil {
-		a.maintenance = &maintenanceWork{}
-	}
-}
 func (a *Agent) preparationContext() context.Context {
 	if a.prepareCtx != nil {
 		return a.prepareCtx

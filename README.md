@@ -4,6 +4,8 @@
 
 **当前版本为 0.6.5**，支持子账户、可视化拓扑、多入口与多目标、权重灾备、订阅和 7 天网络质量图。主动节点使用 Go + nftables，被动节点使用 Bash + iptables。
 
+**测试版：0.7.0-rc.1** 已发布，整理并精简代码，功能和数据不变，全部组件版本统一为 0.7.0-rc.1。可从 0.6.0 及以上版本直接升级，更早版本请先升级到 0.6.5；升级服务端后需更新各节点 Agent。详见 [Releases](https://github.com/moran1024a/iptables-control/releases) 和[更新记录](CHANGELOG.md)。下文命令仍使用正式版 0.6.5。
+
 [下载版本](https://github.com/moran1024a/iptables-control/releases) · [更新记录](CHANGELOG.md) · [问题反馈](https://github.com/moran1024a/iptables-control/issues)
 
 ## 目录
@@ -91,7 +93,7 @@ sudo env GODEBUG=http2client=0 ictl --update
 - **0.6.0 RC1～RC6 → 0.6.4**：移除受管 VLESS Reality 目标及关联配置，其他数据保留。旧规则在节点同步成功后清理。
 - **0.5.3 → 0.6.4**：仅保留节点身份、IP、分组、模式、接入设置和管理员设置；目标、链路、配置、订阅及历史记录会清空。被动节点首次迁移需执行 `sudo ictl --sync`。更早版本请先升级至 0.5.3。
 
-Docker 升级备份位于数据卷内的 `/data/ictl.db.pre-deploy-*.bak`。回退须同时恢复旧数据库与旧镜像；详细变更见 [CHANGELOG](CHANGELOG.md)。
+Docker 升级备份位于数据卷内的 `/data/ictl.db.pre-deploy-*.bak`。回退须同时恢复旧数据库与旧镜像：先停止容器，删除数据卷内的 `ictl.db-wal` 和 `ictl.db-shm`（如有），再用备份覆盖 `ictl.db`；详细变更见 [CHANGELOG](CHANGELOG.md)。
 
 ## 卸载
 

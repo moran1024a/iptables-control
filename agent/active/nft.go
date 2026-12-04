@@ -418,7 +418,7 @@ func flowKey(r Rule) Rule {
 func sameConfig(a, b Config) bool {
 	return a.Generation == b.Generation && a.Hash == b.Hash && a.Epoch == b.Epoch && slices.Equal(a.Rules, b.Rules) && slices.Equal(a.Retired, b.Retired)
 }
-func unusedCounters(c Config, doc M) bool {
+func neededCounters(c Config) map[string]bool {
 	needed := map[string]bool{}
 	for _, r := range append(append([]Rule{}, c.Rules...), c.Retired...) {
 		for _, p := range protocols(r) {
@@ -427,6 +427,10 @@ func unusedCounters(c Config, doc M) bool {
 			}
 		}
 	}
+	return needed
+}
+func unusedCounters(c Config, doc M) bool {
+	needed := neededCounters(c)
 	for _, item := range array(doc["nftables"]) {
 		m, _ := item.(map[string]any)
 		v, _ := m["counter"].(map[string]any)
@@ -488,209 +492,242 @@ func (a *Agent) applyContext(ctx context.Context, c Config) error {
 	if e := prepareIngress(&c); e != nil {
 		return e
 	}
-	return a.lockedContext(ctx, func() (result error) {
-		readAt := time.Now()
-		state, exists, e := a.prepareNFT(c)
-		if e != nil {
-			return e
-		}
-		old := a.config
-		ids := map[int64]bool{}
-		next := map[Rule]bool{}
-		for _, r := range c.Rules {
-			ids[r.ID] = true
-			next[flowKey(r)] = true
-		}
+	return a.lockedContext(ctx, func() error { return a.applyLocked(ctx, c) })
+}
 
-		c.Epoch = old.Epoch
-		if c.Epoch == "" || !exists {
-			c.Epoch = randomID()
-		}
-		if !exists && old.Epoch != "" {
-			a.stateError = "统计缺口：内核计数器已重建"
-		}
-		c.Retired = append([]Rule{}, old.Retired...)
-		for _, r := range old.Rules {
-			if !next[flowKey(r)] && ids[r.ID] {
-				c.Retired = append(c.Retired, r)
-			}
-		}
-		// Garbage collection uses actual conntrack state. Failure keeps the reservation.
-		kept := []Rule{}
-		checked := map[connectionKey]connectionResult{}
-		retired := map[Rule]bool{}
-		for _, r := range c.Retired {
-			if !ids[r.ID] || retired[r] || routeOnlyChange(r, c.Rules) {
-				continue
-			}
-			retired[r] = true
-			live, err := a.hasConnections(r, checked)
-			if err != nil || live {
-				kept = append(kept, r)
-			}
-		}
-		c.Retired = kept
-		plan := a.rulePlan(c)
-		rewrite := !exists || !nftChainsReady(state) || !plan.matches(state)
-		var tx M
-		if rewrite {
-			tx = a.transaction(c, state, exists)
-			raw, err := json.Marshal(tx)
-			if err != nil {
-				return err
-			}
-			if _, err = a.prepareCommand(raw, "nft", "-c", "-j", "-f", "-"); err != nil {
-				return err
-			}
-		}
-		if err := ctx.Err(); err != nil {
+// applyLocked checks, commits and verifies a configuration under the rule lock.
+// A failure once the commit has started rolls back rules and routes.
+func (a *Agent) applyLocked(ctx context.Context, c Config) (result error) {
+	readAt := time.Now()
+	state, exists, e := a.prepareNFT(c)
+	if e != nil {
+		return e
+	}
+	old := a.config
+	ids := map[int64]bool{}
+	for _, r := range c.Rules {
+		ids[r.ID] = true
+	}
+	if !exists && old.Epoch != "" {
+		a.stateError = "统计缺口：内核计数器已重建"
+	}
+	c = a.carryOver(c, old, exists, ids)
+	plan := a.rulePlan(c)
+	rewrite := !exists || !nftChainsReady(state) || !plan.matches(state)
+	var tx M
+	if rewrite {
+		tx = a.transaction(c, state, exists)
+		raw, err := json.Marshal(tx)
+		if err != nil {
 			return err
 		}
-		// Cancellation stops preparation, never an in-progress route/NAT commit.
-		a.prepareCtx = nil
-		if len(profiles(c)) > 0 || len(profiles(old)) > 0 {
-			defer func() {
-				if result != nil {
-					if err := a.prepareRoutes(old); err != nil {
-						result = fmt.Errorf("%w; 恢复旧路由失败: %v", result, err)
-					} else if err := a.pruneRoutes(old); err != nil {
-						result = fmt.Errorf("%w; 清理新路由失败: %v", result, err)
-					}
-				}
-			}()
+		if _, err = a.prepareCommand(raw, "nft", "-c", "-j", "-f", "-"); err != nil {
+			return err
 		}
-		if len(profiles(c)) > 0 {
-			if a.root == "/var/lib/ictl" && readText("/proc/sys/net/ipv4/ip_forward") != "1" {
-				if e = os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0644); e != nil {
-					return e
-				}
-			}
-			if e = a.prepareRoutes(c); e != nil {
-				return e
-			}
-		}
-		if a.root == "/var/lib/ictl" {
-			if readText("/proc/sys/net/ipv4/ip_forward") != "1" {
-				if e = os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0644); e != nil {
-					return e
-				}
-			}
-			if e = atomicBytesChanged("/etc/sysctl.d/99-ictl.conf", []byte("net.ipv4.ip_forward=1\n"), 0644); e != nil {
-				return e
-			}
-		}
-		_, pendingErr := os.Stat(a.path("active/pending.json"))
-		if !rewrite && sameConfig(c, old) && os.IsNotExist(pendingErr) && !unusedCounters(c, state) {
-			if e = atomicJSONChanged(a.path("active/config.json"), c); e != nil {
-				return e
-			}
-			if e = atomicBytesChanged(a.path("config"), a.projection(c), 0600); e != nil {
-				return e
-			}
-			if e = a.sampleState(state, true, readAt); e != nil {
-				return e
-			}
-			return a.pruneRoutes(c)
-		}
-		if e = atomicJSON(a.path("active/pending.json"), c); e != nil {
-			return e
-		}
-		union := c
-		union.Retired = append(append([]Rule{}, c.Retired...), old.Rules...)
-		if e = atomicBytesChanged(a.path("config"), a.projection(union), 0600); e != nil {
-			return e
-		}
-		if rewrite {
-			e = executeNFT(tx, false)
-		}
-		if e != nil {
-			_ = atomicBytesChanged(a.path("config"), a.projection(old), 0600)
-			return e
-		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Cancellation stops preparation, never an in-progress route/NAT commit.
+	a.prepareCtx = nil
+	if len(profiles(c)) > 0 || len(profiles(old)) > 0 {
 		defer func() {
-			if result == nil {
-				return
+			if result != nil {
+				result = a.restoreRoutes(old, result)
 			}
-			a.kernelSnapshot = nil
-			current, present, err := a.nftState()
-			if err == nil && present {
-				if exists {
-					err = executeNFT(a.transaction(old, current, true), false)
-				} else {
-					err = executeNFT(M{"nftables": []any{op("delete", "table", M{"family": "ip", "name": tableName})}}, false)
-				}
-			}
-			if err != nil {
-				result = fmt.Errorf("%w; 回退失败: %v", result, err)
-			}
-			a.config = old
-			_ = atomicJSONChanged(a.path("active/config.json"), old)
-			_ = atomicBytesChanged(a.path("config"), a.projection(old), 0600)
 		}()
-		verifyAt := time.Now()
-		verify, ok, e := a.nftState()
-		if e != nil || !ok {
-			return fmt.Errorf("规则应用后无法读取: %v", e)
-		}
-		if !plan.matches(verify) {
-			return errors.New("规则应用后核对失败")
-		}
-		removed := []Rule{}
-		for _, r := range append(append([]Rule{}, old.Rules...), old.Retired...) {
-			if !ids[r.ID] {
-				removed = append(removed, r)
-			}
-		}
-		if e = deleteConnections(removed); e != nil {
+	}
+	if e = a.prepareForwarding(c); e != nil {
+		return e
+	}
+	_, pendingErr := os.Stat(a.path("active/pending.json"))
+	if !rewrite && sameConfig(c, old) && os.IsNotExist(pendingErr) && !unusedCounters(c, state) {
+		return a.confirmUnchanged(c, state, readAt)
+	}
+	if e = atomicJSON(a.path("active/pending.json"), c); e != nil {
+		return e
+	}
+	union := c
+	union.Retired = append(append([]Rule{}, c.Retired...), old.Rules...)
+	if e = atomicBytesChanged(a.path("config"), a.projection(union), 0600); e != nil {
+		return e
+	}
+	if rewrite {
+		if e = executeNFT(tx, false); e != nil {
+			_ = atomicBytesChanged(a.path("config"), a.projection(old), 0600)
 			return e
 		}
-		if e = atomicJSONChanged(a.path("active/config.json"), c); e != nil {
+	}
+	defer func() {
+		if result != nil {
+			result = a.rollbackNFT(old, exists, result)
+		}
+	}()
+	return a.commitVerified(c, old, plan, ids)
+}
+
+// carryOver keeps the kernel epoch and the retired rules that still carry
+// connections. Garbage collection uses actual conntrack state; a failed check
+// keeps the reservation.
+func (a *Agent) carryOver(c, old Config, exists bool, ids map[int64]bool) Config {
+	next := map[Rule]bool{}
+	for _, r := range c.Rules {
+		next[flowKey(r)] = true
+	}
+	c.Epoch = old.Epoch
+	if c.Epoch == "" || !exists {
+		c.Epoch = randomID()
+	}
+	c.Retired = append([]Rule{}, old.Retired...)
+	for _, r := range old.Rules {
+		if !next[flowKey(r)] && ids[r.ID] {
+			c.Retired = append(c.Retired, r)
+		}
+	}
+	kept := []Rule{}
+	checked := map[connectionKey]connectionResult{}
+	retired := map[Rule]bool{}
+	for _, r := range c.Retired {
+		if !ids[r.ID] || retired[r] || routeOnlyChange(r, c.Rules) {
+			continue
+		}
+		retired[r] = true
+		live, err := a.hasConnections(r, checked)
+		if err != nil || live {
+			kept = append(kept, r)
+		}
+	}
+	c.Retired = kept
+	return c
+}
+
+// prepareForwarding enables IPv4 forwarding and installs the routing profiles.
+func (a *Agent) prepareForwarding(c Config) error {
+	if a.root == "/var/lib/ictl" && readText("/proc/sys/net/ipv4/ip_forward") != "1" {
+		if e := os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0644); e != nil {
 			return e
 		}
-		a.config = c
-		if e = atomicBytesChanged(a.path("config"), a.projection(c), 0600); e != nil {
+	}
+	if len(profiles(c)) > 0 {
+		if e := a.prepareRoutes(c); e != nil {
 			return e
 		}
-		if e = a.sampleState(verify, true, verifyAt); e != nil {
-			return e
+	}
+	if a.root == "/var/lib/ictl" {
+		return atomicBytesChanged("/etc/sysctl.d/99-ictl.conf", []byte("net.ipv4.ip_forward=1\n"), 0644)
+	}
+	return nil
+}
+
+func (a *Agent) restoreRoutes(old Config, cause error) error {
+	if err := a.prepareRoutes(old); err != nil {
+		return fmt.Errorf("%w; 恢复旧路由失败: %v", cause, err)
+	}
+	if err := a.pruneRoutes(old); err != nil {
+		return fmt.Errorf("%w; 清理新路由失败: %v", cause, err)
+	}
+	return cause
+}
+
+// confirmUnchanged repairs the local records when the kernel already matches.
+func (a *Agent) confirmUnchanged(c Config, state M, readAt time.Time) error {
+	if e := atomicJSONChanged(a.path("active/config.json"), c); e != nil {
+		return e
+	}
+	if e := atomicBytesChanged(a.path("config"), a.projection(c), 0600); e != nil {
+		return e
+	}
+	if e := a.sampleState(state, true, readAt); e != nil {
+		return e
+	}
+	return a.pruneRoutes(c)
+}
+
+// rollbackNFT restores the previous rules (or removes a table this apply
+// created) and returns cause, annotated if the rollback failed too.
+func (a *Agent) rollbackNFT(old Config, existed bool, cause error) error {
+	a.kernelSnapshot = nil
+	current, present, err := a.nftState()
+	if err == nil && present {
+		if existed {
+			err = executeNFT(a.transaction(old, current, true), false)
+		} else {
+			err = executeNFT(M{"nftables": []any{op("delete", "table", M{"family": "ip", "name": tableName})}}, false)
 		}
-		// Unreferenced counters are stable after the rule transaction. Persist first,
-		// then remove only those objects; archived usage remains until server ACK.
-		needed := map[string]bool{}
-		for _, r := range append(append([]Rule{}, c.Rules...), c.Retired...) {
-			for _, p := range protocols(r) {
-				for _, dir := range []string{"up", "down"} {
-					needed[counterName(r, p, dir, c.Epoch)] = true
-				}
-			}
+	}
+	if err != nil {
+		cause = fmt.Errorf("%w; 回退失败: %v", cause, err)
+	}
+	a.config = old
+	_ = atomicJSONChanged(a.path("active/config.json"), old)
+	_ = atomicBytesChanged(a.path("config"), a.projection(old), 0600)
+	return cause
+}
+
+// commitVerified checks the installed rules, records the new configuration and
+// then removes what it no longer references.
+func (a *Agent) commitVerified(c, old Config, plan *nftRulePlan, ids map[int64]bool) error {
+	verifyAt := time.Now()
+	verify, ok, e := a.nftState()
+	if e != nil || !ok {
+		return fmt.Errorf("规则应用后无法读取: %v", e)
+	}
+	if !plan.matches(verify) {
+		return errors.New("规则应用后核对失败")
+	}
+	removed := []Rule{}
+	for _, r := range append(append([]Rule{}, old.Rules...), old.Retired...) {
+		if !ids[r.ID] {
+			removed = append(removed, r)
 		}
-		deletes := []any{}
-		for _, item := range array(verify["nftables"]) {
-			m, _ := item.(map[string]any)
-			counter, _ := m["counter"].(map[string]any)
-			name, _ := counter["name"].(string)
-			if counterRE.MatchString(name) && !needed[name] {
-				deletes = append(deletes, op("delete", "counter", M{"family": "ip", "table": tableName, "name": name}))
-			}
+	}
+	if e = deleteConnections(removed); e != nil {
+		return e
+	}
+	if e = atomicJSONChanged(a.path("active/config.json"), c); e != nil {
+		return e
+	}
+	a.config = c
+	if e = atomicBytesChanged(a.path("config"), a.projection(c), 0600); e != nil {
+		return e
+	}
+	if e = a.sampleState(verify, true, verifyAt); e != nil {
+		return e
+	}
+	if e = a.deleteUnusedCounters(c, verify); e != nil {
+		return e
+	}
+	if e = a.pruneRoutes(c); e != nil {
+		return e
+	}
+	return removeIfExists(a.path("active/pending.json"))
+}
+
+// Unreferenced counters are stable after the rule transaction. Persist first,
+// then remove only those objects; archived usage remains until server ACK.
+func (a *Agent) deleteUnusedCounters(c Config, doc M) error {
+	needed := neededCounters(c)
+	deletes := []any{}
+	for _, item := range array(doc["nftables"]) {
+		m, _ := item.(map[string]any)
+		counter, _ := m["counter"].(map[string]any)
+		name, _ := counter["name"].(string)
+		if counterRE.MatchString(name) && !needed[name] {
+			deletes = append(deletes, op("delete", "counter", M{"family": "ip", "table": tableName, "name": name}))
 		}
-		if len(deletes) > 0 {
-			if e = executeNFT(M{"nftables": deletes}, false); e != nil {
-				return e
-			}
-			for _, u := range a.usage {
-				if !needed[counterName(Rule{ID: u.RuleID}, u.Protocol, "up", u.KernelEpoch)] {
-					u.Active = false
-				}
-			}
-			if e = atomicJSONChanged(a.path("active/traffic.json"), a.usage); e != nil {
-				return e
-			}
+	}
+	if len(deletes) == 0 {
+		return nil
+	}
+	if e := executeNFT(M{"nftables": deletes}, false); e != nil {
+		return e
+	}
+	for _, u := range a.usage {
+		if !needed[counterName(Rule{ID: u.RuleID}, u.Protocol, "up", u.KernelEpoch)] {
+			u.Active = false
 		}
-		if e = a.pruneRoutes(c); e != nil {
-			return e
-		}
-		return removeIfExists(a.path("active/pending.json"))
-	})
+	}
+	return atomicJSONChanged(a.path("active/traffic.json"), a.usage)
 }
 func (p *nftRulePlan) matches(current M) bool {
 	actual := []any{}
@@ -837,7 +874,6 @@ func (a *Agent) clear() error {
 		if e = deleteConnections(removed); e != nil {
 			return e
 		}
-		_ = state
 		if e = executeNFT(M{"nftables": []any{op("delete", "table", M{"family": "ip", "name": tableName})}}, false); e != nil {
 			return e
 		}

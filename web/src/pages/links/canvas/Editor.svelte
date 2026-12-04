@@ -14,8 +14,8 @@
   import { toast } from '$lib/toast.svelte';
   import { addVertex, connect, freePosition, insertDirect, moveVertex, newVertexId, outgoing, receiveAddress, removeEdge, removeVertex, setEntryAddress } from '$lib/topology/edit';
   import { amend, createHistory, record, redo, undo, type History } from '$lib/topology/history';
-  import { addressesOf, boxesOf, catalogOf, emptyGraph, HEAD_HEIGHT, portAddress, portPoint, ROW_HEIGHT, vertexName, vertexOf, worldOf, type Edge, type Point } from '$lib/topology/model';
-  import { elbow, routeConnections } from '$lib/topology/routing';
+  import { addressesOf, boxesOf, catalogOf, emptyGraph, portAddress, portPoint, vertexName, vertexOf, worldOf, type Edge, type Point } from '$lib/topology/model';
+  import { arrowHead, elbow, routeConnections } from '$lib/topology/routing';
   import { geometrySignature, stableBy } from '$lib/topology/stable';
   import { linkError, nameError, validate, type Issue } from '$lib/topology/rules';
   import { AUTO, type Graph, type PreviewResult, type Topology, type TopologyResources, type TopologySaved, type VertexId } from '$lib/types';
@@ -28,6 +28,7 @@
   import GraphCard, { type WireHint } from './GraphCard.svelte';
   import Inspector, { type Selection } from './Inspector.svelte';
   import Library, { DRAG_TYPE, type LibraryItem, type LibraryKind } from './Library.svelte';
+  import { cardAt, follow } from './pointer';
   import Viewport from './Viewport.svelte';
   import ZoomTools from './ZoomTools.svelte';
 
@@ -271,63 +272,23 @@
     if (event.button !== 0 || busy || wire) return;
     const v = vertexOf(doc.graph, id);
     if (!v || !viewport) return;
-    const view = viewport;
-    const start = view.toWorld(event.clientX, event.clientY);
+    const start = viewport.toWorld(event.clientX, event.clientY);
     const offset = { x: start.x - v.x, y: start.y - v.y };
-    const origin = { x: event.clientX, y: event.clientY };
-    let pointer = origin;
-    let frame = 0;
-    const position = () => {
-      const world = view.toWorld(pointer.x, pointer.y);
-      drag = { id, x: Math.round(world.x - offset.x), y: Math.round(world.y - offset.y) };
-    };
-    // Near an edge the camera scrolls and the card keeps following the pointer.
-    const tick = () => {
-      if (!drag) return;
-      const { dx, dy } = view.edgePan(pointer.x, pointer.y);
-      if (dx || dy) position();
-      frame = requestAnimationFrame(tick);
-    };
-    const move = (e: PointerEvent) => {
-      pointer = { x: e.clientX, y: e.clientY };
-      if (!drag && Math.hypot(pointer.x - origin.x, pointer.y - origin.y) < 4) return;
-      const starting = !drag;
-      position();
-      if (starting) frame = requestAnimationFrame(tick);
-    };
-    const finish = (keep: boolean) => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      window.removeEventListener('pointercancel', cancel);
-      window.removeEventListener('blur', cancel);
-      cancelDrag = null;
-      const moved = drag;
-      drag = null;
-      if (keep && moved) apply(moveVertex(doc.graph, id, moved.x, moved.y));
-    };
-    const up = () => finish(true);
-    const cancel = () => finish(false);
-    cancelDrag = cancel;
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
-    window.addEventListener('pointercancel', cancel);
-    window.addEventListener('blur', cancel);
+    cancelDrag = follow(viewport, event, {
+      threshold: 4,
+      cancelOnBlur: true,
+      move: (at) => (drag = { id, x: Math.round(at.x - offset.x), y: Math.round(at.y - offset.y) }),
+      end: (keep) => {
+        cancelDrag = null;
+        const moved = drag;
+        drag = null;
+        if (keep && moved) apply(moveVertex(doc.graph, id, moved.x, moved.y));
+      },
+    });
   }
   let cancelDrag: (() => void) | null = null;
 
   // ---- wires ----------------------------------------------------------------------------------------------------
-
-  /** Card and IP row under a world point. */
-  function hit(x: number, y: number): { id: VertexId; address: string | null } | null {
-    for (const v of [...doc.graph.vertices].reverse()) {
-      const box = boxes.get(v.id)!;
-      if (x < box.x - 10 || x > box.x + box.width + 4 || y < box.y || y > box.y + box.height) continue;
-      const row = Math.floor((y - box.y - HEAD_HEIGHT) / ROW_HEIGHT);
-      return { id: v.id, address: (row >= 0 && addressesOf(doc.graph, v, cat)[row]?.id) || null };
-    }
-    return null;
-  }
 
   function startWire(id: VertexId, address: string, event: PointerEvent) {
     if (event.button !== 0 || busy || !viewport) return;
@@ -341,57 +302,32 @@
       wire = null;
       return;
     }
-    const view = viewport;
-    const origin = { x: event.clientX, y: event.clientY };
-    let pointer = origin;
-    let moved = false;
-    let frame = 0;
     wire = { from: id, out, pointer: null, needs: null };
     selection = null;
     flash = null;
-    const track = () => {
-      const world = view.toWorld(pointer.x, pointer.y);
-      if (wire) wire = { ...wire, pointer: [world.x, world.y] };
-    };
-    const tick = () => {
-      const { dx, dy } = view.edgePan(pointer.x, pointer.y);
-      if (dx || dy) track();
-      frame = requestAnimationFrame(tick);
-    };
-    const move = (e: PointerEvent) => {
-      pointer = { x: e.clientX, y: e.clientY };
-      if (!moved && Math.hypot(pointer.x - origin.x, pointer.y - origin.y) < 5) return;
-      if (!moved) frame = requestAnimationFrame(tick);
-      moved = true;
-      track();
-    };
-    const finish = (released: boolean) => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      window.removeEventListener('pointercancel', cancel);
-      cancelWireDrag = null;
-      if (!wire) return;
-      if (!moved) {
-        // A plain click leaves the wire pending: the next click on a card or IP completes it.
+    cancelWireDrag = follow(viewport, event, {
+      threshold: 5,
+      move: (at) => {
+        if (wire) wire = { ...wire, pointer: [at.x, at.y] };
+      },
+      end: (released, at) => {
+        cancelWireDrag = null;
+        if (!wire) return;
+        if (!at) {
+          // A plain click leaves the wire pending: the next click on a card or IP completes it.
+          wire = { ...wire, pointer: null };
+          return;
+        }
+        const world = at();
+        const target = released ? cardAt(doc.graph, boxes, cat, world.x, world.y) : null;
         wire = { ...wire, pointer: null };
-        return;
-      }
-      const world = view.toWorld(pointer.x, pointer.y);
-      const target = released ? hit(world.x, world.y) : null;
-      wire = { ...wire, pointer: null };
-      if (!released) wire = null;
-      else if (!target || target.id === id) {
-        wire = null;
-        say('未连接到节点，请拖到目标节点或其 IP 行');
-      } else finishWire(target.id, target.address);
-    };
-    const up = () => finish(true);
-    const cancel = () => finish(false);
-    cancelWireDrag = cancel;
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
-    window.addEventListener('pointercancel', cancel);
+        if (!released) wire = null;
+        else if (!target || target.id === id) {
+          wire = null;
+          say('未连接到节点，请拖到目标节点或其 IP 行');
+        } else finishWire(target.id, target.address);
+      },
+    });
   }
   let cancelWireDrag: (() => void) | null = null;
 
@@ -518,10 +454,6 @@
 
   const groupOptions = $derived(resources.groups.map((g) => ({ value: g.id, label: g.name })));
   const tool = 'flex size-7 items-center justify-center rounded-md text-fg-muted hover:bg-surface-3 hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent [&_svg]:size-4';
-  const arrow = (points: Point[]) => {
-    const [x, y] = points[points.length - 1];
-    return `M ${x - 7} ${y - 3.5} L ${x} ${y} L ${x - 7} ${y + 3.5} Z`;
-  };
   const hint = $derived(
     wire?.needs ? '选择接收 IP 完成连线' : wire ? '点击目标卡片或其左侧 IP 点完成连线 · Esc 取消' : '从卡片右侧的连接点拖线到下一跳',
   );
@@ -599,7 +531,7 @@
             <g class={chosen ? 'text-accent' : broken ? 'text-danger' : related ? 'text-accent' : 'text-fg-muted'} opacity={faded ? 0.3 : 1}>
               <path d={route.d} class="wire-halo pointer-events-none" stroke-width="5" />
               <path d={route.d} class="wire pointer-events-none" stroke="currentColor" stroke-width={chosen ? 2.2 : 1.5} stroke-dasharray={broken && !chosen ? '4 3' : undefined} />
-              <path d={arrow(route.points)} fill="currentColor" class="pointer-events-none" />
+              <path d={arrowHead(route.points)} fill="currentColor" class="pointer-events-none" />
               <path
                 d={route.d}
                 data-nopan

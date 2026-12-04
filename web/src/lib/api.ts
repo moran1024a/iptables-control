@@ -13,6 +13,8 @@ export class ApiError extends Error {
 }
 
 type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+/** `quiet` keeps a 401/403 from sending the whole panel back to the sign-in page. */
+type Options = { signal?: AbortSignal; timeout?: number; quiet?: boolean };
 
 let unauthorized: (mustChange: boolean) => void = () => {};
 /** The session store registers here so an expired login anywhere returns to the sign-in page. */
@@ -20,11 +22,11 @@ export function onUnauthorized(handler: (mustChange: boolean) => void) {
   unauthorized = handler;
 }
 
-export async function api<T = unknown>(
+async function api<T = unknown>(
   method: Method,
   path: string,
   body?: unknown,
-  options: { signal?: AbortSignal; timeout?: number; quiet?: boolean } = {},
+  options: Options = {},
 ): Promise<T> {
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -65,12 +67,10 @@ export async function api<T = unknown>(
   throw new ApiError(response.status, data);
 }
 
-export const get = <T>(path: string, options?: { signal?: AbortSignal; timeout?: number }) =>
-  api<T>('GET', path, undefined, options);
-export const post = <T>(path: string, body?: unknown, options?: { timeout?: number; quiet?: boolean }) =>
-  api<T>('POST', path, body, options);
-export const patch = <T>(path: string, body?: unknown) => api<T>('PATCH', path, body);
-export const del = <T>(path: string) => api<T>('DELETE', path);
+export const get = <T>(path: string, options?: Options) => api<T>('GET', path, undefined, options);
+export const post = <T>(path: string, body?: unknown, options?: Options) => api<T>('POST', path, body, options);
+export const patch = <T>(path: string, body?: unknown, options?: Options) => api<T>('PATCH', path, body, options);
+export const del = <T>(path: string, body?: unknown, options?: Options) => api<T>('DELETE', path, body, options);
 
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) return err.message;

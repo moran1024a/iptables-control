@@ -3,7 +3,6 @@ import json
 import proxy_formats
 
 canonical = proxy_formats.canonical
-decode64 = proxy_formats.decode64
 
 
 def import_uri(uri):

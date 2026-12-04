@@ -101,7 +101,7 @@ func TestTLSControlAndDurablePause(t *testing.T) {
 	probeKey := []byte("0123456789abcdef0123456789abcdef")
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	a := &Agent{root: root, key: "test-key", installation: randomID(), usage: map[string]*Usage{}}
-	a.stateMu = &sync.Mutex{}
+	a.stateMu, a.maintenance = &sync.Mutex{}, &maintenanceWork{}
 	if err := atomicBytes(a.path("active/enabled"), []byte("confirmed\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestTLSControlAndDurablePause(t *testing.T) {
 
 func TestOfflineMaintenancePersistsCountersAndStopsWhenPaused(t *testing.T) {
 	root := t.TempDir()
-	a := &Agent{root: root, installation: randomID(), usage: map[string]*Usage{}, stateMu: &sync.Mutex{}}
+	a := &Agent{root: root, installation: randomID(), usage: map[string]*Usage{}, stateMu: &sync.Mutex{}, maintenance: &maintenanceWork{}}
 	bin := filepath.Join(root, "bin")
 	if err := os.Mkdir(bin, 0700); err != nil {
 		t.Fatal(err)

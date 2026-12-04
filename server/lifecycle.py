@@ -6,7 +6,6 @@ import settings
 
 def delete_node(conn, node_id):
     node = database.get_node(conn, node_id)
-    table = database.node_table(node["kind"])
     conn.execute(
         "INSERT OR REPLACE INTO archived_nodes VALUES (?,?,?)",
         (node_id, node["name"], int(time.time())),
@@ -17,7 +16,7 @@ def delete_node(conn, node_id):
     conn.execute("DELETE FROM rules WHERE node_id = ?", (node_id,))
     conn.execute("DELETE FROM traffic_epochs WHERE node_id = ?", (node_id,))
     conn.execute("DELETE FROM sync_ops WHERE node_id = ?", (node_id,))
-    conn.execute(f"DELETE FROM {table} WHERE id = ?", (node_id,))
+    conn.execute("DELETE FROM nodes WHERE id = ?", (node_id,))
     conn.execute("DELETE FROM windows WHERE node_id = ?", (node_id,))
     conn.execute("DELETE FROM active_windows WHERE node_id = ?", (node_id,))
     conn.execute("DELETE FROM events WHERE node_id = ?", (node_id,))

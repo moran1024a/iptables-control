@@ -99,7 +99,6 @@ func ipJSON(args ...string) ([]map[string]any, error) {
 	}
 	return rows, e
 }
-func (a *Agent) prepareProfile(p routeProfile) error { return a.prepareProfileWith(p, ipJSON) }
 func (a *Agent) prepareProfileWith(p routeProfile, read func(...string) ([]map[string]any, error)) error {
 	addresses, e := read("address", "show", "dev", p.Device)
 	if e != nil {

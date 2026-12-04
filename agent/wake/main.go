@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "0.6.3"
+const version = "0.7.0-rc.1"
 const configPath = "/etc/ictl/wake.conf"
 const replayPath = "/var/lib/ictl/wake-replay.json"
 
@@ -344,6 +345,7 @@ func main() {
 		for ip := range c.Allowed {
 			ips = append(ips, ip)
 		}
+		slices.Sort(ips)
 		fmt.Printf("ENABLED=1\nPORT=%d\nALLOW=%s\n", c.Port, strings.Join(ips, ","))
 		return
 	}

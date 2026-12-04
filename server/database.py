@@ -147,12 +147,6 @@ def get_node(conn, node_id):
     return node
 
 
-def node_table(kind):
-    if kind != "forward":
-        raise errors.UserError("只支持转发节点", "kind")
-    return "nodes"
-
-
 def move_group(conn, table, item_id, group_id):
     """换组后排在新组末尾，不改变业务配置或下发版本。"""
     conn.execute(

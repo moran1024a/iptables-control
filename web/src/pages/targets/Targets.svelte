@@ -16,11 +16,11 @@
   import EmptyState from '$ui/EmptyState.svelte';
   import GroupDialog from '$ui/GroupDialog.svelte';
   import GroupedList from '$ui/GroupedList.svelte';
+  import Loading from '$ui/Loading.svelte';
   import Menu from '$ui/Menu.svelte';
   import SearchInput from '$ui/SearchInput.svelte';
   import Select from '$ui/Select.svelte';
   import SortList from '$ui/SortList.svelte';
-  import Spinner from '$ui/Spinner.svelte';
   import Page from '../../layout/Page.svelte';
   import { typeLabel } from './target';
   import TargetForm from './TargetForm.svelte';
@@ -115,7 +115,7 @@
     {#if list.error}
       <Alert tone="danger">{list.error}</Alert>
     {:else}
-      <div class="flex justify-center py-16 text-fg-subtle"><Spinner class="size-5" /></div>
+      <Loading />
     {/if}
   {:else if sorting}
     <SortList

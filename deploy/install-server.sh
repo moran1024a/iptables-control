@@ -15,7 +15,7 @@
 set -euo pipefail
 umask 077
 
-VERSION="0.6.5"
+VERSION="0.7.0-rc.1"
 REGISTRY="ghcr.io"
 MIRROR_REGISTRY="ghcr.nju.edu.cn"
 REPO="moran1024a/ictl-server"
@@ -220,9 +220,10 @@ for suffix in ("-wal", "-shm"):
 
 if [ -n "$OLD_NAME" ]; then
   case "$current" in
-    0.5.3) echo "升级仅保留节点及其分组、账号和访问地址；清空目标、拓扑、配置、订阅和历史。旧规则在节点同步后清理。升级前自动备份数据库。" ;;
-    0.6.*) echo "升级前自动备份数据库。" ;;
-    *) die "请先升级到 0.5.3，再安装此版本。" ;;
+    # 0.6.0-rc.1～rc.6 use database 600～602; 0.6.0-rc.7 and later are 603+.
+    0.6.0-rc.[1-6]) die "请先升级到 0.6.5，再安装此版本。" ;;
+    0.6.*|0.7.*) echo "升级前自动备份数据库。" ;;
+    *) die "请先升级到 0.6.5，再安装此版本。" ;;
   esac
   # Until the rollback trap is armed, an interrupt must not leave the old container stopped.
   trap 'docker rename "$OLD_NAME" "$NAME" >/dev/null 2>&1 || true; docker start "$NAME" >/dev/null 2>&1 || true; exit 1' INT TERM HUP
@@ -269,7 +270,7 @@ trap - ERR INT TERM HUP
 echo
 echo "ictl 服务端 $VERSION 已启动"
 docker exec "$NAME" python3 /app/ictl-server.py info | sed "s#<服务器地址>:8730#<服务器IP>:$PORT#"
-[ -z "$BACKUP" ] || echo "  升级前数据库备份：$BACKUP（人工回退须同时恢复旧版本镜像和此备份）"
+[ -z "$BACKUP" ] || echo "  升级前数据库备份：$BACKUP（人工回退须同时恢复旧版本镜像和此备份，覆盖前先删除 ictl.db-wal、ictl.db-shm）"
 echo "  检查更新：重新运行本脚本"
 echo "  查看日志：docker logs $NAME"
 echo "  重置账号：docker exec $NAME python3 /app/ictl-server.py reset-admin"

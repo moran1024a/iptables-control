@@ -1,7 +1,7 @@
 <script lang="ts">
   import { router } from '$lib/router.svelte';
   import { session } from '$lib/session.svelte';
-  import Spinner from '$ui/Spinner.svelte';
+  import Loading from '$ui/Loading.svelte';
   import NodeList from './NodeList.svelte';
   import SharedNode from './SharedNode.svelte';
 
@@ -14,7 +14,7 @@
   {#key id}<SharedNode {id} />{/key}
 {:else if id}
   {#await detail()}
-    <div class="flex justify-center py-24 text-fg-subtle"><Spinner class="size-5" /></div>
+    <Loading />
   {:then module}
     {#key id}<module.default {id} />{/key}
   {/await}

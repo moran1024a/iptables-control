@@ -158,7 +158,8 @@ try {
   step = 'settings';
   await go('#/settings');
   await heading('设置').waitFor();
-  await page.getByText(/0\.6\.\d/).first().waitFor();
+  const { version } = await (await page.request.get(server.url + 'api/me')).json();
+  await page.getByText(version, { exact: true }).first().waitFor();
 
   step = 'subaccount';
   await page.getByRole('button', { name: '新建子账户' }).click();
@@ -259,7 +260,7 @@ try {
 
   step = 'sign out';
   await page.getByRole('button', { name: '退出登录' }).first().click();
-  await page.getByRole('button', { name: '登录' }).waitFor();
+  await page.getByRole('button', { name: '登录', exact: true }).waitFor();
   assert((await page.request.get(server.url + 'api/nodes')).status() === 401, 'session ended on the server');
 } catch (error) {
   problems.push(`[${step}] ${error.message.split('\n')[0]}`);

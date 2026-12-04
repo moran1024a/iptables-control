@@ -264,7 +264,6 @@ func (a *Agent) metrics() M {
 	result["traffic_quality"] = a.quality
 	return result
 }
-func (a *Agent) inventory() M { return a.inventoryCached("") }
 func (a *Agent) inventoryCached(nftVersion string) M {
 	result := M{"sampled_at": time.Now().UnixMilli(), "version": version, "os": readText("/etc/os-release"), "kernel": readText("/proc/sys/kernel/osrelease"), "arch": runtime.GOARCH, "cpus": runtime.NumCPU(), "boot_id": a.boot, "installation_id": a.installation, "backend": "nftables", "cgroup": readText("/proc/self/cgroup")}
 	if nftVersion == "" {
@@ -343,7 +342,6 @@ func (a *Agent) portSnapshot(ctx context.Context, detail bool) M {
 	}
 	return out
 }
-func (a *Agent) query(body M) M { return a.queryContext(context.Background(), body) }
 func (a *Agent) queryContext(parent context.Context, body M) M {
 	kind, _ := body["kind"].(string)
 	timeout := 10 * time.Second
@@ -357,7 +355,7 @@ func (a *Agent) queryContext(parent context.Context, body M) M {
 	var e error
 	switch kind {
 	case "inventory":
-		return a.inventory()
+		return a.inventoryCached("")
 	case "ports", "port_detail":
 		out = a.portSnapshot(ctx, true)
 	case "network":

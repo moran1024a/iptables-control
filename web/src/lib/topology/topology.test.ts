@@ -4,7 +4,7 @@ import { byCodePoint, entryStyles, hashId, PALETTE } from './colors';
 import { addVertex, connect, freePosition, insertDirect, receiveAddress, removeEdge, removeVertex, replaceResource, setEdgeAddress, setPort } from './edit';
 import { createHistory, HISTORY_LIMIT, record, redo, undo } from './history';
 import { addressRow, boxesOf, cardHeight, catalogOf, emptyGraph, layerLabels, portAddress, portPoint, worldOf, type Box } from './model';
-import { pathBlocked, roundedPath, routeConnections, routeSpans, routeWires, simplify } from './routing';
+import { arrowHead, pathBlocked, roundedPath, routeConnections, routeSpans, routeWires, simplify } from './routing';
 import { hasCycle, linkError, nameError, validate, validPort, validWeight } from './rules';
 import { geometrySignature, stableBy } from './stable';
 import { changedHops, entriesThrough, flowingHops, pathSummary, routesOf, spansOf, usedPorts } from './runtime';
@@ -333,6 +333,27 @@ describe('routing', () => {
     expect(routes[1].points[0][1]).not.toBe(routes[3].points[0][1]);
     expect(routes[0].points.at(-1)![1]).not.toBe(routes[2].points.at(-1)![1]);
     expect(Math.abs(routes[1].points.at(-1)![1] - routes[3].points.at(-1)![1])).toBe(8);
+  });
+
+  it('draws arrow heads exactly as the editor and the view did', () => {
+    // The two copies arrowHead replaced, verbatim.
+    const editorArrow = (points: [number, number][]) => {
+      const [x, y] = points[points.length - 1];
+      return `M ${x - 7} ${y - 3.5} L ${x} ${y} L ${x - 7} ${y + 3.5} Z`;
+    };
+    const viewArrow = (points: [number, number][], height: number) => {
+      const [x, y] = points[points.length - 1];
+      const h = Math.max(3, height) / 2 + 1.2;
+      return `M ${x - 7} ${y - h} L ${x} ${y} L ${x - 7} ${y + h} Z`;
+    };
+    expect(arrowHead([[0, 0], [120.25, 37.75]])).toBe('M 113.25 34.25 L 120.25 37.75 L 113.25 41.25 Z');
+    for (const end of [[0, 0], [10, 20], [120.25, 37.75], [-3.3, 1e-3], [4321.7, -88.1]] as [number, number][]) {
+      const points: [number, number][] = [[1, 2], end];
+      expect(arrowHead(points)).toBe(editorArrow(points));
+      for (const height of [0, 1, 2.6, 3, 3.9, 4.55, 6]) {
+        expect(arrowHead(points, Math.max(3, height) / 2 + 1.2)).toBe(viewArrow(points, height));
+      }
+    }
   });
 });
 

@@ -33,8 +33,7 @@ func TestConnectedUDPClientSocketIsNotAPortConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	a := &Agent{root: t.TempDir(), usage: map[string]*Usage{}}
-	a.initRuntime()
+	a := &Agent{root: t.TempDir(), usage: map[string]*Usage{}, stateMu: &sync.Mutex{}, maintenance: &maintenanceWork{}}
 	rule := func(port int) Config {
 		return Config{Rules: []Rule{{ID: 1, Protocol: "udp", Port: port, Host: "192.0.2.2", TargetPort: 53}}}
 	}

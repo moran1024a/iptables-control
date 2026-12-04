@@ -10,8 +10,8 @@
   import Card from '$ui/Card.svelte';
   import EmptyState from '$ui/EmptyState.svelte';
   import LinkStateBadge from '$ui/LinkStateBadge.svelte';
+  import Loading from '$ui/Loading.svelte';
   import NodeStatusBadge from '$ui/NodeStatusBadge.svelte';
-  import Spinner from '$ui/Spinner.svelte';
   import StatusBar from '$ui/StatusBar.svelte';
   import Page from '../../layout/Page.svelte';
 
@@ -60,7 +60,7 @@
 <Page title="总览" subtitle={data ? `${issues ? `${issues} 项需要处理` : '运行正常'} · 每 5 秒刷新` : undefined}>
   {#if poll.error}<Alert tone="danger">{poll.error}</Alert>{/if}
   {#if !data}
-    {#if poll.loading}<div class="flex justify-center py-24 text-fg-subtle"><Spinner class="size-5" /></div>{/if}
+    {#if poll.loading}<Loading />{/if}
   {:else}
     <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
       {#each tiles as tile (tile.page)}

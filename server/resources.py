@@ -28,6 +28,12 @@ import validation
 import wake
 
 
+def check_node_kind(kind):
+    # nodes.kind is fixed to 'forward' by the schema.
+    if kind != "forward":
+        raise errors.UserError("只支持转发节点", "kind")
+
+
 class Resources:
     """Resource use cases; no HTTP transport or authentication dependency."""
 
@@ -93,12 +99,12 @@ class Resources:
     def api_nodes(self, conn, body):
         now = int(time.time())
         kind = self.query.get("kind", ["forward"])[0]
-        table = database.node_table(kind)
+        check_node_kind(kind)
         allowed = database.allowed_nodes(conn, self.account_id)
         hidden = database.hidden_nodes(conn, self.account_id)
         traffic = quotas.node_view(conn, self.account_id) if allowed is not None else {}
         nodes = []
-        for n in conn.execute(database.ordered(table)):
+        for n in conn.execute(database.ordered("nodes")):
             if allowed is None:
                 nodes.append({**self.node_brief(conn, n, now), "bar": node_state.node_bar(conn, n, now)})
             elif n["id"] in allowed:
@@ -107,7 +113,7 @@ class Resources:
         return {
             "now": now,
             "kind": kind,
-            "groups": [g for g in database.get_groups(conn, table) if allowed is None or g["id"] in group_ids],
+            "groups": [g for g in database.get_groups(conn, "nodes") if allowed is None or g["id"] in group_ids],
             "nodes": nodes,
             "tags": self.api_tags(conn, body)["tags"],
         }
@@ -119,12 +125,12 @@ class Resources:
         addr = validation.check_host(body.get("addr"), "addr")
         ports = validation.format_ports(validation.parse_ports(body.get("ports", "10000-65535")))
         kind = body.get("kind", "forward")
-        table = database.node_table(kind)
-        group_id = database.check_group(conn, table, body.get("group_id"))
+        check_node_kind(kind)
+        group_id = database.check_group(conn, "nodes", body.get("group_id"))
         node_id = int(database.setting(conn, "next_node_id"))
         database.set_setting(conn, "next_node_id", str(node_id + 1))
         cur = conn.execute(
-            f"INSERT INTO {table} (id, name, note, addr, key, ports, group_id, kind, sort)\n               VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM {table}))",
+            "INSERT INTO nodes (id, name, note, addr, key, ports, group_id, kind, sort)\n               VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM nodes))",
             (node_id, name, note, addr, security.new_key(), ports, group_id, kind),
         )
         lifecycle.add_event(conn, cur.lastrowid, f"创建节点，入站地址 {addr}")
@@ -239,7 +245,6 @@ class Resources:
             conn.execute("UPDATE nodes SET weight=? WHERE id=?", (validation.check_weight(body["weight"]), node_id))
         if "tag_ids" in body:
             node_tags.assign(conn, node_id, body["tag_ids"])
-        table = database.node_table(n["kind"])
         if "kind" in body and body["kind"] != n["kind"]:
             raise errors.UserError("节点类型不能修改", "kind")
         name = (
@@ -265,7 +270,7 @@ class Resources:
             else validation.parse_ports(n["ports"])
         )
         group_id = (
-            database.check_group(conn, table, body["group_id"])
+            database.check_group(conn, "nodes", body["group_id"])
             if "group_id" in body
             else n["group_id"]
         )
@@ -309,37 +314,34 @@ class Resources:
             raise errors.UserError("探测端口已被链路占用或等待清理", "quality_port")
         conn.execute("UPDATE nodes SET quality_port=? WHERE id=?", (quality_port, node_id))
         self.set_wake(conn, body, n, mode)
-        key = None
         if mode != n["desired_mode"]:
             conn.execute(
                 "UPDATE nodes SET desired_mode=?,manual_required=1 WHERE id=?", (mode, node_id)
             )
             lifecycle.add_event(conn, node_id, "同步模式已修改，等待本机手动同步确认")
         conn.execute(
-            f"UPDATE {table} SET name = ?, note = ?, addr = ?, ports = ? WHERE id = ?",
+            "UPDATE nodes SET name = ?, note = ?, addr = ?, ports = ? WHERE id = ?",
             (name, note, addr, validation.format_ports(ranges), node_id),
         )
         if group_id != n["group_id"]:
-            database.move_group(conn, table, node_id, group_id)
+            database.move_group(conn, "nodes", node_id, group_id)
         if addr != n["addr"]:
             lifecycle.add_event(conn, node_id, f"主地址 {n['addr']} → {addr}")
         return {
-            "key": key,
             "upstream": node_state.upstream_nodes(conn, node_id) if addr != n["addr"] else [],
         }
 
     @node_sync.track_mutation
     def api_node_rekey(self, conn, body, node_id):
-        table = database.node_table(database.get_node(conn, node_id)["kind"])
+        database.get_node(conn, node_id)
         key = security.new_key()
-        conn.execute(f"UPDATE {table} SET key = ? WHERE id = ?", (key, node_id))
+        conn.execute("UPDATE nodes SET key = ? WHERE id = ?", (key, node_id))
         lifecycle.add_event(conn, node_id, "重置密钥")
         return {"key": key}
 
     @node_sync.track_mutation
     def api_node_del(self, conn, body, node_id):
         n = database.get_node(conn, node_id)
-        table = database.node_table(n["kind"])
         force = self.query.get("force") == ["1"]
         if force:
             # A node lost for good can never confirm its cleanup. Abandon that
@@ -359,7 +361,7 @@ class Resources:
             lifecycle.delete_node(conn, node_id)
             return {"deleted": True}
         if not n["deleting"]:
-            conn.execute(f"UPDATE {table} SET deleting = 1 WHERE id = ?", (node_id,))
+            conn.execute("UPDATE nodes SET deleting = 1 WHERE id = ?", (node_id,))
             lifecycle.add_event(conn, node_id, "开始删除，等待节点清空规则")
         return {"deleted": False}
 
@@ -442,17 +444,14 @@ class Resources:
         return {}
 
     def api_targets(self, conn, body):
+        users = {}
+        for r in conn.execute("SELECT id,name,desired,applied FROM configurations"):
+            docs = [json.loads(r[k]) for k in ("desired", "applied") if r[k]]
+            for target_id in dict.fromkeys(d.get("plan", d).get("target") for d in docs):
+                users.setdefault(target_id, []).append(dict(id=r["id"], remark=r["name"]))
         targets = []
         for t in database.owned_rows(conn, "targets", self.account_id):
-            refs = [
-                dict(id=r["id"], remark=r["name"])
-                for r in conn.execute("SELECT id,name,desired,applied FROM configurations")
-                if any(
-                    json.loads(r[k]).get("plan", json.loads(r[k])).get("target") == t["id"]
-                    for k in ("desired", "applied")
-                    if r[k]
-                )
-            ]
+            refs = users.get(t["id"], [])
             targets.append(
                 {
                     **dict(t),

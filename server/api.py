@@ -1,12 +1,10 @@
 from email.message import Message
-from functools import partial
 import io
 import ipaddress
 import json
-import os
+import logging
 from urllib.parse import parse_qs
 import re
-import sys
 import authentication
 import database
 import errors
@@ -37,7 +35,7 @@ class Request:
 
     def __init__(self, method, path, headers, body, peer, *, panel_path=None, sync_path=None, failover_engine=None):
         self.command, self.path = method, path
-        self.client_address = (peer, 0)
+        self.peer = peer
         self.headers = Message()
         for key, value in headers:
             self.headers[key] = value
@@ -98,8 +96,13 @@ class Request:
                 if method == "GET":
                     return self.static(sub or "index.html")
             self.not_found()
-        except Exception as e:
-            print(f"{method} error: {e!r}", file=sys.stderr)
+        except Exception:
+            # Unexpected failures keep the neutral 404 for scanners, but leave a traceback.
+            # The sync path, panel path and subscription tokens are secrets and stay out of the log.
+            path = self.path.partition("?")[0]
+            where = ("sync" if path == self.sync_path else "subscription" if path.startswith("/sub/") else
+                     "panel " + path[len(self.panel_path):] if path.startswith(self.panel_path + "/") else "other")
+            logging.exception("%s %s failed", method, where)
             try:
                 self.not_found()
             except Exception:
@@ -108,7 +111,7 @@ class Request:
     def source_ip(self):
         """真实来源 IP。直连来源为本机或内网（反向代理、Docker 网桥）时才信任 X-Forwarded-For，
         公网客户端直连时自带的该请求头会被忽略，无法伪造。"""
-        return source_address(self.client_address[0], self.headers.get("X-Forwarded-For"))
+        return source_address(self.peer, self.headers.get("X-Forwarded-For"))
 
     def static(self, name):
         found = static_files.response(name, self.headers.get("Accept-Encoding", ""))
@@ -121,7 +124,6 @@ class Request:
         conn = database.db()
         try:
             if method != "GET" and (not self.headers.get("Content-Type", "").startswith("application/json")):
-                self.close_connection = True
                 return self.send_json(400, {"error": "请求格式错误"})
             limit = 1024 * 1024 if route == "topology-preview" or route == "topologies" or re.fullmatch(r"topologies/\d+", route) else settings.MAX_API_BODY
             body = self.read_json(limit) if method != "GET" else {}
@@ -170,111 +172,29 @@ class Request:
             raise errors.UserError("仅管理员可操作", status=403)
 
     def panel(self, conn, method, route, query, body, session):
-        self.resources.account_id = session.account_id
-        parts = route.split("/")
-        handler = None
-        if parts == ["accounts"]:
-            self.require_admin(session)
-            handler = {"GET": self.resources.api_accounts, "POST": self.resources.api_account_save}.get(method)
-        elif len(parts) == 2 and parts[0] == "accounts" and re.fullmatch(r"[0-9]+", parts[1]):
-            self.require_admin(session)
-            handler = {"PATCH": self.resources.api_account_save, "DELETE": self.resources.api_account_delete}.get(method)
-        elif (len(parts) == 3 and parts[0] == "accounts" and re.fullmatch(r"[0-9]+", parts[1])
-              and parts[2] == "login" and method == "POST"):
-            handler = partial(authentication.login_as_child, self, session)
-        elif parts == ["nodes"]:
-            handler = {"GET": self.resources.api_nodes, "POST": self.resources.api_node_add}.get(method)
-        elif len(parts) == 2 and parts[0] == "nodes" and re.fullmatch(r"[0-9]+", parts[1]):
-            handler = {
-                "GET": self.resources.api_node_get,
-                "PATCH": self.resources.api_node_edit,
-                "DELETE": self.resources.api_node_del,
-            }.get(method)
-        elif len(parts) == 3 and parts[0] == "nodes" and re.fullmatch(r"[0-9]+", parts[1]) and (parts[2] == "rekey"):
-            handler = {"POST": self.resources.api_node_rekey}.get(method)
-        elif parts == ["configs"]:
-            handler = {"GET": self.resources.api_configs}.get(method)
-        elif parts == ["external-config-preview"]:
-            handler = {"POST": self.resources.api_external_preview}.get(method)
-        elif parts == ["external-configs"]:
-            handler = {"POST": self.resources.api_external_save}.get(method)
-        elif len(parts) == 2 and parts[0] == "external-configs" and re.fullmatch(r"[0-9]+", parts[1]):
-            handler = {"PATCH": self.resources.api_external_save, "DELETE": self.resources.api_external_delete}.get(method)
-        elif len(parts) == 3 and parts[0] == 'configs' and re.fullmatch(r"[0-9]+", parts[1]) and parts[2] == 'name':
-            handler = {'PATCH': self.resources.api_config_rename}.get(method)
-        elif parts == ["topologies"]:
-            handler = {"GET": self.resources.api_topologies, "POST": self.resources.api_topology_save}.get(method)
-        elif parts == ["topology-preview"]:
-            handler = {"POST": self.resources.api_topology_preview}.get(method)
-        elif len(parts) == 2 and parts[0] == "topologies" and re.fullmatch(r"[0-9]+", parts[1]):
-            handler = {"GET": self.resources.api_topology_get, "POST": self.resources.api_topology_save,
-                       "DELETE": self.resources.api_topology_delete}.get(method)
-        elif len(parts) == 3 and parts[0] == "topologies" and re.fullmatch(r"[0-9]+", parts[1]) and parts[2] == "action":
-            handler = {"POST": self.resources.api_topology_action}.get(method)
-        elif len(parts) == 3 and parts[0] == "topologies" and re.fullmatch(r"[0-9]+", parts[1]) and parts[2] == "failover-preview":
-            handler = {"GET": self.resources.api_failover_preview}.get(method)
-        elif parts == ["targets"]:
-            handler = {"GET": self.resources.api_targets, "POST": self.resources.api_target_save}.get(
-                method
-            )
-        elif parts == ["subscriptions"]:
-            handler = {
-                "GET": self.resources.api_subscriptions,
-                "POST": self.resources.api_subscription_save,
-            }.get(method)
-        elif len(parts) == 2 and parts[0] == "subscriptions" and re.fullmatch(r"[0-9]+", parts[1]):
-            handler = {
-                "PATCH": self.resources.api_subscription_save,
-                "DELETE": self.resources.api_subscription_delete,
-            }.get(method)
-        elif len(parts) == 2 and parts[0] == "targets" and re.fullmatch(r"[0-9]+", parts[1]):
-            handler = {
-                "PATCH": self.resources.api_target_save,
-                "DELETE": self.resources.api_target_del,
-            }.get(method)
-        elif len(parts) == 2 and parts[0] in settings.KINDS and (parts[1] == "order"):
-            handler = {"POST": self.resources.api_order}.get(method)
-            parts = [parts[0]]
-        elif parts == ["groups"]:
-            handler = {"POST": self.resources.api_group_add}.get(method)
-        elif parts == ["tags"]:
-            handler = {"GET": self.resources.api_tags, "POST": self.resources.api_tag_save}.get(method)
-        elif len(parts) == 2 and parts[0] == "tags" and re.fullmatch(r"[0-9]+", parts[1]):
-            handler = {"PATCH": self.resources.api_tag_save, "DELETE": self.resources.api_tag_delete}.get(method)
-        elif len(parts) == 2 and parts[0] == "groups" and re.fullmatch(r"[0-9]+", parts[1]):
-            handler = {
-                "PATCH": self.resources.api_group_edit,
-                "DELETE": self.resources.api_group_del,
-            }.get(method)
-        elif parts == ["settings"]:
-            handler = {"GET": self.resources.api_settings, "PATCH": self.resources.api_settings_save}.get(
-                method
-            )
-        if not handler:
+        for pattern, methods in ROUTES:
+            match = pattern.fullmatch(route)
+            if match:
+                break
+        else:
             raise errors.UserError("接口不存在", status=404)
-        if len(parts) > 1 and (len(parts[1]) > 19 or int(parts[1]) >= 2**63):
-            raise errors.UserError("无效的对象 ID", status=404)
-        args = (
-            [int(parts[1])]
-            if len(parts) > 1
-            else [parts[0]]
-            if handler == self.resources.api_order
-            else []
-        )
-        self.resources.query = query
-        if not session.admin and handler not in {
-            self.resources.api_nodes, self.resources.api_node_get, self.resources.api_tags,
-            self.resources.api_configs, self.resources.api_config_rename, self.resources.api_external_preview,
-            self.resources.api_external_save, self.resources.api_external_delete,
-            self.resources.api_topologies, self.resources.api_topology_get, self.resources.api_topology_preview,
-            self.resources.api_topology_save, self.resources.api_topology_delete, self.resources.api_topology_action,
-            self.resources.api_failover_preview, self.resources.api_targets, self.resources.api_target_save,
-            self.resources.api_target_del, self.resources.api_subscriptions, self.resources.api_subscription_save,
-            self.resources.api_subscription_delete, self.resources.api_order, self.resources.api_group_add,
-            self.resources.api_group_edit, self.resources.api_group_del,
-        }:
+        name = methods.get(method)
+        if name is None:
+            raise errors.UserError("接口不存在", status=404)
+        args = []
+        for value in match.groups():
+            if value.isdigit():
+                if len(value) > 19 or int(value) >= 2**63:
+                    raise errors.UserError("无效的对象 ID", status=404)
+                value = int(value)
+            args.append(value)
+        if not session.admin and name not in CHILD_ALLOWED:
             self.require_admin(session)
-        return handler(conn, body, *args)
+        self.resources.account_id = session.account_id
+        self.resources.query = query
+        if name == "login_as_child":
+            return authentication.login_as_child(self, session, conn, body, *args)
+        return getattr(self.resources, name)(conn, body, *args)
 
     def body_length(self, limit):
         lengths = self.headers.get_all("Content-Length", [])
@@ -288,10 +208,8 @@ class Request:
                 raise ValueError
             length = int(value)
         except ValueError:
-            self.close_connection = True
             raise errors.UserError("请求格式错误")
         if length > limit:
-            self.close_connection = True
             raise errors.UserError("请求过大")
         return length
 
@@ -306,3 +224,49 @@ class Request:
         if not isinstance(body, dict):
             raise errors.UserError("请求格式错误")
         return body
+
+
+def _routes(table):
+    return [(re.compile(pattern.replace("{id}", "([0-9]+)")), methods) for pattern, methods in table]
+
+
+# Panel API under {panel}/api/: path -> {method: Resources method}. One table for routing
+# and permissions: sub-accounts may call only CHILD_ALLOWED, everything else is admin-only.
+ROUTES = _routes([
+    ("accounts", {"GET": "api_accounts", "POST": "api_account_save"}),
+    ("accounts/{id}", {"PATCH": "api_account_save", "DELETE": "api_account_delete"}),
+    ("accounts/{id}/login", {"POST": "login_as_child"}),
+    ("nodes", {"GET": "api_nodes", "POST": "api_node_add"}),
+    ("nodes/{id}", {"GET": "api_node_get", "PATCH": "api_node_edit", "DELETE": "api_node_del"}),
+    ("nodes/{id}/rekey", {"POST": "api_node_rekey"}),
+    ("configs", {"GET": "api_configs"}),
+    ("configs/{id}/name", {"PATCH": "api_config_rename"}),
+    ("external-config-preview", {"POST": "api_external_preview"}),
+    ("external-configs", {"POST": "api_external_save"}),
+    ("external-configs/{id}", {"PATCH": "api_external_save", "DELETE": "api_external_delete"}),
+    ("topologies", {"GET": "api_topologies", "POST": "api_topology_save"}),
+    ("topologies/{id}", {"GET": "api_topology_get", "POST": "api_topology_save", "DELETE": "api_topology_delete"}),
+    ("topologies/{id}/action", {"POST": "api_topology_action"}),
+    ("topologies/{id}/failover-preview", {"GET": "api_failover_preview"}),
+    ("topology-preview", {"POST": "api_topology_preview"}),
+    ("targets", {"GET": "api_targets", "POST": "api_target_save"}),
+    ("targets/{id}", {"PATCH": "api_target_save", "DELETE": "api_target_del"}),
+    ("subscriptions", {"GET": "api_subscriptions", "POST": "api_subscription_save"}),
+    ("subscriptions/{id}", {"PATCH": "api_subscription_save", "DELETE": "api_subscription_delete"}),
+    ("(" + "|".join(settings.KINDS) + ")/order", {"POST": "api_order"}),
+    ("groups", {"POST": "api_group_add"}),
+    ("groups/{id}", {"PATCH": "api_group_edit", "DELETE": "api_group_del"}),
+    ("tags", {"GET": "api_tags", "POST": "api_tag_save"}),
+    ("tags/{id}", {"PATCH": "api_tag_save", "DELETE": "api_tag_delete"}),
+    ("settings", {"GET": "api_settings", "PATCH": "api_settings_save"}),
+])
+
+CHILD_ALLOWED = {
+    "api_nodes", "api_node_get", "api_tags", "api_configs", "api_config_rename",
+    "api_external_preview", "api_external_save", "api_external_delete",
+    "api_topologies", "api_topology_get", "api_topology_preview", "api_topology_save",
+    "api_topology_delete", "api_topology_action", "api_failover_preview",
+    "api_targets", "api_target_save", "api_target_del",
+    "api_subscriptions", "api_subscription_save", "api_subscription_delete",
+    "api_order", "api_group_add", "api_group_edit", "api_group_del",
+}

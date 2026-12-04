@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, ApiError, errorMessage } from '$lib/api';
+  import { ApiError, errorMessage, post } from '$lib/api';
   import type { NodeRule, QueryOk } from '$lib/types';
   import Alert from '$ui/Alert.svelte';
   import Button from '$ui/Button.svelte';
@@ -47,7 +47,7 @@
     try {
       // The server waits up to 32 s for the agent, so the client allows 45 s.
       const body = ruleNeeded ? { kind, rule_id: ruleId } : { kind };
-      const reply = await api<QueryOk>('POST', `nodes/${nodeId}/query`, body, { timeout: 45000, signal: current.signal });
+      const reply = await post<QueryOk>(`nodes/${nodeId}/query`, body, { timeout: 45000, signal: current.signal });
       if (reply.error) {
         error = reply.error;
         return;

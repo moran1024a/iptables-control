@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -53,8 +54,8 @@ func fakeAppliedAgent(t *testing.T) *Agent {
 	c := testConfig(t)
 	c.Rules[0].IP = c.Rules[0].Host
 	c.Epoch = randomID()
-	a := &Agent{root: root, installation: randomID(), config: c, usage: map[string]*Usage{}}
-	a.initRuntime()
+	a := &Agent{root: root, installation: randomID(), config: c, usage: map[string]*Usage{},
+		stateMu: &sync.Mutex{}, maintenance: &maintenanceWork{}}
 	if err := atomicJSON(filepath.Join(root, "kernel.json"), nftFixture(c, a)); err != nil {
 		t.Fatal(err)
 	}
@@ -271,8 +272,7 @@ test ! -f "$ICTL_FAKE_ROOT/fail-conntrack"
 	}
 }
 func TestForegroundCancelsMaintenanceLockWait(t *testing.T) {
-	a := &Agent{root: t.TempDir(), usage: map[string]*Usage{}}
-	a.initRuntime()
+	a := &Agent{root: t.TempDir(), usage: map[string]*Usage{}, stateMu: &sync.Mutex{}, maintenance: &maintenanceWork{}}
 	if err := atomicBytes(a.path("active/enabled"), []byte("confirmed"), 0600); err != nil {
 		t.Fatal(err)
 	}

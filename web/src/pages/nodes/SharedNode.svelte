@@ -5,25 +5,27 @@
   import { MODE_LABEL } from '$lib/status';
   import type { NodeSummary } from '$lib/types';
   import Alert from '$ui/Alert.svelte';
+  import Button from '$ui/Button.svelte';
   import Card from '$ui/Card.svelte';
+  import Loading from '$ui/Loading.svelte';
   import NodeStatusBadge from '$ui/NodeStatusBadge.svelte';
-  import Spinner from '$ui/Spinner.svelte';
   import StatusBar from '$ui/StatusBar.svelte';
   import TagList from '$ui/TagList.svelte';
   import Page from '../../layout/Page.svelte';
 
   let { id }: { id: number } = $props();
   const poll = usePoll((signal) => get<{ node: NodeSummary }>(`nodes/${id}`, { signal }), { interval: 5000 });
-  const node = $derived(poll.error ? undefined : poll.data?.node);
+  const node = $derived(poll.data?.node);
 </script>
 
 <Page title={node?.name ?? '节点'} back="nodes" backLabel="节点">
   {#snippet meta()}
     {#if node}<NodeStatusBadge status={node.status} /><TagList tags={node.tags} />{/if}
   {/snippet}
-  {#if poll.error}
-    <Alert tone="warn">{poll.error}</Alert>
-  {:else if node}
+  {#if node}
+    {#if poll.error}
+      <Alert tone="warn">刷新失败：{poll.error}。显示的是上一次的数据。</Alert>
+    {/if}
     <Card title={node.addresses_hidden ? '节点状态' : '连接地址'} hint={MODE_LABEL[node.desired_mode] + '节点'}>
       <StatusBar bar={node.bar} />
       {#if node.addresses_hidden}
@@ -46,7 +48,12 @@
         {#if quota.exhausted}<p class="mt-1 text-xs text-warn-text">此节点的流量额度已用完。</p>{/if}
       </Card>
     {/if}
+  {:else if poll.error}
+    <Alert tone="danger">
+      {poll.error}
+      {#snippet actions()}<Button size="sm" onclick={poll.refresh}>重试</Button>{/snippet}
+    </Alert>
   {:else}
-    <div class="flex justify-center py-16"><Spinner class="size-5" /></div>
+    <Loading />
   {/if}
 </Page>

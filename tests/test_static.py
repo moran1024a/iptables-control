@@ -86,5 +86,23 @@ class StaticFileTests(unittest.TestCase):
         self.assertIn("缺少面板文件", str(caught.exception))
 
 
+class UnexpectedFailureTests(unittest.TestCase):
+    def test_failures_are_404_and_keep_secret_paths_out_of_the_log(self):
+        token = "ab" * 32
+        for method, path, where in (("POST", "/sync-secret", "sync"), ("GET", "/sub/" + token, "subscription"),
+                                    ("GET", "/panel-secret/api/nodes", "panel /api/nodes")):
+            request = api.Request(method, path, [], b"", "203.0.113.9", panel_path="/panel-secret", sync_path="/sync-secret")
+            with patch.object(api.passive_sync, "handle", side_effect=RuntimeError("boom")), \
+                    patch.object(api.database, "db", side_effect=RuntimeError("boom")), \
+                    patch.object(api.Request, "api", side_effect=RuntimeError("boom")), \
+                    self.assertLogs(level="ERROR") as logs:
+                request.route(method)
+            self.assertEqual(request.response[0], 404)
+            text = "\n".join(logs.output)
+            self.assertIn(f"{method} {where} failed", text)
+            for secret in ("sync-secret", "panel-secret", token):
+                self.assertNotIn(secret, text)
+
+
 if __name__ == "__main__":
     unittest.main()

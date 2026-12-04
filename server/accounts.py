@@ -12,7 +12,7 @@ import settings
 
 
 # Also gate reads between the expiry instant and the next cleanup cycle.
-ACTIVE_SQL = "a.enabled=1 AND a.expiring=0 AND (a.expires_at IS NULL OR a.expires_at>unixepoch())"
+ACTIVE_SQL = "a.enabled=1 AND a.expiring=0 AND (a.expires_at IS NULL OR a.expires_at>CAST(strftime('%s','now') AS INTEGER))"
 
 
 def username(value):

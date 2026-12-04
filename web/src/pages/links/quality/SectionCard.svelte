@@ -4,8 +4,8 @@
   import { clock } from '$lib/format';
   import { href } from '$lib/router.svelte';
   import type { LinkQuality, LinkSeries } from '$lib/types';
-  import Badge from '../../../ui/Badge.svelte';
-  import TagList from '../../../ui/TagList.svelte';
+  import Badge from '$ui/Badge.svelte';
+  import TagList from '$ui/TagList.svelte';
   import LatencyChart from './LatencyChart.svelte';
   import { explain, freshLatest, ms, pct, PROTOCOLS, rangeStats, type Explanation, type Protocol } from './model';
 

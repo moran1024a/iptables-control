@@ -1,4 +1,5 @@
-import { api, ApiError, onUnauthorized } from './api';
+import { ApiError, get, onUnauthorized, post } from './api';
+import type { Me } from './types';
 
 export type SessionStatus = 'loading' | 'offline' | 'anonymous' | 'must-change' | 'ready';
 
@@ -21,7 +22,7 @@ class Session {
 
   async load() {
     try {
-      const me = await api<{ username: string; version: string; must_change: boolean; admin: boolean }>('GET', 'me', undefined, { quiet: true });
+      const me = await get<Me>('me', { quiet: true });
       this.username = me.username;
       this.admin = me.admin;
       this.version = me.version;
@@ -36,13 +37,13 @@ class Session {
   }
 
   async login(username: string, password: string) {
-    await api('POST', 'login', { username, password }, { quiet: true });
+    await post('login', { username, password }, { quiet: true });
     this.changes?.postMessage('changed');
     await this.load();
   }
 
   async loginAsChild(id: number, revision: number) {
-    await api('POST', `accounts/${id}/login`, { revision });
+    await post(`accounts/${id}/login`, { revision });
     this.changes?.postMessage('changed');
     history.replaceState(null, '', '#/');
     location.reload();
@@ -50,7 +51,7 @@ class Session {
 
   async logout() {
     try {
-      await api('POST', 'logout', {}, { quiet: true });
+      await post('logout', {}, { quiet: true });
       this.changes?.postMessage('changed');
     } finally {
       this.status = 'anonymous';
@@ -59,7 +60,7 @@ class Session {
 
   /** The server keeps this session and drops the account's other sessions. */
   async changeAccount(body: { current_password: string; username: string; password: string }) {
-    const result = await api<{ username: string }>('POST', 'account', body, { quiet: true });
+    const result = await post<{ username: string }>('account', body, { quiet: true });
     this.username = result.username;
     if (this.status === 'must-change') this.status = 'ready';
   }

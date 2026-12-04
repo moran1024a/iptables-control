@@ -14,6 +14,8 @@ import probe_store as store
 class Monitor:
     def __init__(self, hub):
         self.hub = hub
+        # Pairs a viewer asked for. Read by plan() in database threads, so the event
+        # loop only ever replaces this dict and never changes it in place.
         self.extra = {}
         self.pending = {}
         self.last = {}

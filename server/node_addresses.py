@@ -178,10 +178,6 @@ def problem(address, snapshot=None):
     return ""
 
 
-def ready(address, snapshot=None):
-    return not problem(address, snapshot)
-
-
 def egress_problem(address, snapshot=None):
     """Only explicit source selection requires an address on this machine."""
     local = address.get("local") or address["host"]
@@ -375,11 +371,6 @@ def update_pending(c, nid, addresses):
             )
 
 
-def get(c, node_id, ident):
-    node = database.get_node(c, node_id)
-    return next((a for a in listing(c, node) if a["id"] == ident), None)
-
-
 def references(graph):
     """Addresses actually bound to vertices and edges, excluding the inventory."""
     used = {
@@ -415,7 +406,3 @@ def source_route(route):
         else ""
     )
 
-
-def rule_route(c, rule_id):
-    row = c.execute("SELECT route FROM rules WHERE id=?", (rule_id,)).fetchone()
-    return row[0] if row else ""
