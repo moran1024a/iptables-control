@@ -1,7 +1,8 @@
 <script lang="ts">
+  import Users from '@lucide/svelte/icons/users';
   import { get } from '$lib/api';
   import { usePoll } from '$lib/poll.svelte';
-  import { router } from '$lib/router.svelte';
+  import { href, router } from '$lib/router.svelte';
   import { session } from '$lib/session.svelte';
   import { theme, type ThemeChoice } from '$lib/theme.svelte';
   import type { Settings } from '$lib/types';
@@ -13,7 +14,6 @@
   import Page from '../../layout/Page.svelte';
   import AboutCard from './AboutCard.svelte';
   import AccountCard from './AccountCard.svelte';
-  import AccountsCard from './AccountsCard.svelte';
   import ServerCard from './ServerCard.svelte';
 
   // Loaded once: nothing here changes on its own, and the cards keep their own unsaved input.
@@ -55,7 +55,12 @@
     </div>
     {#if session.admin}
     <div class="flex min-w-0 flex-col gap-4">
-      <AccountsCard />
+      <Card title="子账户">
+        <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <p class="min-w-0 text-[0.8667rem] text-fg-muted">新建子账户、节点授权和流量额度已移到「用户」页面。</p>
+          <Button size="sm" href={href('accounts')}><Users />打开用户</Button>
+        </div>
+      </Card>
       {#if settings.data}
         {#if settings.error}<Alert tone="warn">刷新失败：{settings.error}。显示的是上一次的数据。</Alert>{/if}
         <ServerCard settings={settings.data} bind:dirty={serverDirty} onsaved={settings.refresh} />

@@ -391,6 +391,28 @@ export interface Settings {
                 wake_agent: string; manager: string; standalone: string };
 }
 
+/** GET accounts (admin only). */
+export interface AccountsList { accounts: Account[]; nodes: AccountNode[] }   // nodes: every node not being deleted
+export interface Account {
+  id: number; username: string; enabled: boolean;
+  revision: number;                          // PATCH/DELETE and login-as must echo it; stale -> 409
+  node_ids: number[]; hidden_node_ids: number[];   // granted nodes; granted nodes shown "仅中转"
+  expires_at: Epoch | null;                  // null = no expiry
+  expiring: boolean;                         // being cleaned up (deleted or expired); read-only
+  cleanup_nodes: number;                     // nodes that still have to confirm rule removal
+  config_count: number; max_configs: number | null;   // null = unlimited
+  traffic: Record<number, TrafficQuota>;     // by node id; may hold nodes no longer granted
+}
+export type AccountNode = { id: number; name: string; addr: string; mode: 'active' | 'passive' };
+/** POST accounts / PATCH accounts/{id}: omitted fields keep their value; PATCH requires `revision`. */
+export interface AccountSave {
+  username?: string; password?: string; enabled?: boolean;
+  node_ids?: number[]; hidden_node_ids?: number[];
+  expires_at?: Epoch | null; max_configs?: number | null;
+  node_limits?: { node_id: number; limit_gb: number | null; reset: boolean }[];   // granted active nodes only
+  revision?: number;
+}
+
 export type Range = 900 | 3600 | 86400 | 604800;            // seconds; bucket step 10 / 60 / 300 / 1800
 
 export interface LinkQuality {
