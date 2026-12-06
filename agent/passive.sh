@@ -4,7 +4,7 @@
 set -u
 umask 077
 
-VERSION="0.7.0-rc.1"
+VERSION="0.7.0-rc.4"
 BIN="/usr/local/lib/ictl/passive.sh"
 CONF_DIR="/etc/ictl"
 CONF="$CONF_DIR/agent.conf"
@@ -1166,6 +1166,53 @@ apply_snapshot() {
   [ "$R_STATE" = ok ]
 }
 
+# One TCP handshake in milliseconds; no data is sent. Timing happens inside the
+# child shell so starting it is not counted (EPOCHREALTIME needs bash 5).
+tcp_handshake_ms() {
+  LC_ALL=C timeout --kill-after=1 2 bash -c '
+    s="${EPOCHREALTIME:-$(date +%s.%N)}"
+    exec 3<>"/dev/tcp/$1/$2" || exit 1
+    e="${EPOCHREALTIME:-$(date +%s.%N)}"
+    exec 3>&-
+    awk -v s="$s" -v e="$e" "BEGIN { printf \"%.3f\", (e - s) * 1000 }"' _ "$1" "$2" 2>/dev/null
+}
+
+# Administrator diagnosis after a wake-up: time handshakes from this node through
+# its installed forwarding rule to the target. Nothing is synchronized or changed.
+diagnose() {
+  local rule="$1" id="" proto lport host tport route ip="" samples="" error="" ms i request rc
+  if [[ "$rule" =~ ^[0-9]+$ ]] && [ -f "$CONFIG" ]; then
+    while read -r id proto lport host tport route; do
+      [ "$id" = "$rule" ] && [ -n "$tport" ] && break
+      id=""
+    done < "$CONFIG"
+  fi
+  if [ -z "$id" ]; then
+    error="本机没有这条转发规则"
+  elif [ -n "$route" ] && route_fields "$route" && [ -n "$R_OUT" ]; then
+    error="指定出口的被动节点暂不支持诊断"
+  else
+    ip="$(sed -nE "s/^-A ICTL-PRE (.* )?-p tcp .*--dport $lport -j DNAT --to-destination ([0-9.]+):$tport\$/\\2/p" "$KERNEL" 2>/dev/null | head -n 1)"
+    if ! valid_ipv4 "$ip"; then
+      error="转发规则未安装"
+    else
+      for i in 1 2 3; do
+        if ms="$(tcp_handshake_ms "$ip" "$tport")" && [[ "$ms" =~ ^[0-9]+\.[0-9]+$ ]]; then
+          samples+="${samples:+,}$ms"
+        fi
+      done
+      [ -n "$samples" ] || error="TCP 建连失败或超时"
+    fi
+  fi
+  PHASE=diagnose
+  request="$(mktemp /run/ictl.XXXXXX)" || return 1
+  printf 't=%s\nagent_kind=passive\nproto=2\nsource=wake\nphase=diagnose\nwake_id=%s\nrule=%s\nsamples=%s\nerror=%s\n' \
+    "$(date +%s)" "$WAKE_ID" "$rule" "$samples" "$error" > "$request"
+  exchange < "$request"; rc=$?
+  rm -f "$request"
+  return "$rc"
+}
+
 cycle() {
   local request action config generation mode hash original_mode original_gen original_v request_started budget
   LOOKUP_IP=() LOOKUP_STALE=() ROUTE_IDS=()
@@ -1196,6 +1243,7 @@ cycle() {
     if [[ "$budget" =~ ^[0-9]{1,2}$ ]] && [ "$budget" -le 30 ]; then SYNC_DEADLINE=$((request_started+10#$budget)); fi
   fi
   action="$(response_field action)"
+  if [ "$SOURCE" = wake ] && [ "$action" = diagnose ]; then diagnose "$(response_field rule)"; return $?; fi
   if [ "$action" = switch ]; then err "请使用 sudo ictl --sync 安装主动 Agent"; return 22; fi
   if [ "$action" = pause ]; then
     MODE=passive CONFIRM=waiting

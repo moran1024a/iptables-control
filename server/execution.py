@@ -110,7 +110,7 @@ def ready(c, nid, now, *, shared=False):
         raise errors.WaitingError(f"{n['name']} 等待本机确认")
     kind = n["desired_mode"]
     if n["installed_agent"] != kind or agent_v3.newer(
-        settings.COMPONENTS[kind + "_agent"], n["agent"] or "0.0.0"
+        settings.MINIMUM_AGENT[kind + "_agent"], n["agent"] or "0.0.0"
     ):
         raise errors.WaitingError(f"{n['name']} 等待 Agent 升级")
     if c.execute("SELECT 1 FROM migration_nodes WHERE node_id=?", (nid,)).fetchone():

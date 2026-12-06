@@ -2,6 +2,7 @@
   // Network quality of one link: #/routes/<id>/quality?range=<seconds>&config=<configuration id>
   import Activity from '@lucide/svelte/icons/activity';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import Stethoscope from '@lucide/svelte/icons/stethoscope';
   import Unlink from '@lucide/svelte/icons/unlink';
   import { untrack } from 'svelte';
   import { ApiError, post } from '$lib/api';
@@ -17,6 +18,7 @@
   import Select from '$ui/Select.svelte';
   import Spinner from '$ui/Spinner.svelte';
   import Page from '../../layout/Page.svelte';
+  import DiagnoseDialog from './quality/DiagnoseDialog.svelte';
   import { parseRange, RANGES, type Protocol } from './quality/model';
   import SectionCard from './quality/SectionCard.svelte';
 
@@ -40,6 +42,7 @@
 
   let missing = $state(false);
   let hidden = $state<Protocol[]>([]);
+  let diagnosing = $state(false);
 
   const request = (seconds: Range, configuration: number | null, signal: AbortSignal) =>
     // quiet: this endpoint answers 401 for "must change password" too, so the session is re-read below.
@@ -117,6 +120,9 @@
         />
       {/if}
       <Segmented label="时间范围" value={range} options={RANGES} onchange={(value) => show({ range: value })} />
+      {#if session.admin}
+        <Button disabled={quality.configuration == null} onclick={() => (diagnosing = true)}><Stethoscope />诊断</Button>
+      {/if}
     {/if}
   {/snippet}
 
@@ -156,3 +162,7 @@
     {/if}
   {/if}
 </Page>
+
+{#if session.admin && quality?.configuration != null}
+  <DiagnoseDialog bind:open={diagnosing} linkId={id} configuration={quality.configuration} name={configName} />
+{/if}

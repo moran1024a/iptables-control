@@ -3,11 +3,14 @@
 import json
 import os
 
-VERSION = "0.7.0-rc.3"
+VERSION = "0.7.0-rc.4"
 DATABASE_VERSION = 608
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(BASE_DIR, "components.json")) as _f:
     COMPONENTS = json.load(_f)
+# Oldest node agents the server still configures. An agent older than the
+# latest release keeps working; only features that need the newer agent say so.
+MINIMUM_AGENT = {"active_agent": "0.7.0-rc.1", "passive_agent": "0.7.0-rc.1"}
 REPO = "moran1024a/iptables-control"
 DB_PATH = os.environ.get("ICTL_DB", "/var/lib/ictl-server/ictl.db")
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")

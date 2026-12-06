@@ -452,6 +452,19 @@ export interface LinkSeries extends History {
   path_key: string;                                 // identity of the currently measured path (24 hex)
 }
 
+/** One-off TCP latency test along a configuration's path (POST topologies/<id>/diagnose); never stored. */
+export interface DiagnosisNode { node_id: number; name: string; mode: 'active' | 'passive'; rtt: number | null; error: string }   // rtt: ms from this node to the target
+export interface DiagnosisPart { rtt: number | null; error: string }                                                             // rtt null = failed, error says why
+export interface Diagnosis {
+  configuration: number;
+  name: string;                    // configuration name
+  at: Epoch;                       // when the test finished
+  nodes: DiagnosisNode[];          // path order, entry first
+  target: { name: string };
+  segments: DiagnosisPart[];       // same length as nodes: nodes[i] → nodes[i+1], the last one nodes[last] → target
+  total: DiagnosisPart;            // whole path from the entry
+}
+
 export interface History {
   step: number;                    // bucket seconds
   points: Point[];                 // oldest first; ~range/step+1 (91 for 900 s); a bucket may split into several points at failures

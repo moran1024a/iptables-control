@@ -1,4 +1,6 @@
+import socket
 import tempfile
+import threading
 import unittest
 from test_agent import AgentHarness
 
@@ -10,6 +12,75 @@ class PassiveTests(AgentHarness,unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.setup_agent()
 
     def tearDown(self):self.temp.cleanup()
+
+    def listener(self):
+        server = socket.socket()
+        server.bind(('127.0.0.1', 0))
+        server.listen(8)
+        self.addCleanup(server.close)
+
+        def accept():
+            while True:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    return
+                conn.close()
+        threading.Thread(target=accept, daemon=True).start()
+        return server.getsockname()[1]
+
+    def test_diagnosis_times_handshakes_through_the_installed_rule(self):
+        port = self.listener()
+        closed = socket.socket()
+        closed.bind(('127.0.0.1', 0))
+        refused = closed.getsockname()[1]
+        closed.close()
+        self.assertShell(f"""printf 'v=abc\\n5 both 10005 127.0.0.1 {port}\\n' > "$CONFIG"
+local_apply; [ "$R_STATE" = ok ] || exit 1
+exchange() {{ cat > "$MOCK_ROOT/sent"; RESPONSE=$'proto=2\\nresult=ok\\n'; }}
+check() {{ grep -qx "$1" "$MOCK_ROOT/sent" || {{ cat "$MOCK_ROOT/sent"; exit 1; }}; }}
+WAKE_ID={'ab' * 16}
+diagnose 5 || exit 1
+check 'phase=diagnose'; check 'source=wake'; check 'wake_id={'ab' * 16}'; check 'rule=5'; check 'error='
+grep -Eqx 'samples=[0-9]+\\.[0-9]{{3}},[0-9]+\\.[0-9]{{3}},[0-9]+\\.[0-9]{{3}}' "$MOCK_ROOT/sent" || exit 1
+# iptables-save spells a receive address and the tcp match out in full.
+printf '%s\\n' 'v=abc' '8 both 10008 127.0.0.1 {port} v2,198.18.0.7,-,-,-' '9 both 10009 127.0.0.1 {refused}' > "$CONFIG"
+printf '%s\\n' '-A ICTL-PRE -d 198.18.0.7/32 -p tcp -m tcp --dport 10008 -j DNAT --to-destination 127.0.0.1:{port}' \
+  '-A ICTL-PRE -p tcp -m addrtype --dst-type LOCAL -m tcp --dport 10009 -j DNAT --to-destination 127.0.0.1:{refused}' > "$KERNEL"
+diagnose 8 || exit 1
+check 'error='; ! grep -qx 'samples=' "$MOCK_ROOT/sent" || exit 1
+diagnose 9 || exit 1
+check 'samples='; check 'error=TCP 建连失败或超时'
+""")
+
+    def test_diagnosis_refuses_unknown_uninstalled_and_explicit_egress_rules(self):
+        self.assertShell("""printf '%s\\n' 'v=abc' '1 both 10001 192.0.2.1 443' '2 both 10002 192.0.2.1 443 v2,cloud.example,10.0.0.2,ens3,-' > "$CONFIG"
+: > "$KERNEL"
+exchange() { cat > "$MOCK_ROOT/sent"; RESPONSE=$'proto=2\\nresult=ok\\n'; }
+tcp_handshake_ms() { touch "$MOCK_ROOT/connected"; echo 1.000; }
+WAKE_ID=""
+for case in '7 本机没有这条转发规则' '1 转发规则未安装' '2 指定出口的被动节点暂不支持诊断'; do
+  diagnose "${case%% *}" || exit 1
+  grep -qx "error=${case#* }" "$MOCK_ROOT/sent" && grep -qx 'samples=' "$MOCK_ROOT/sent" || exit 1
+done
+[ ! -f "$MOCK_ROOT/connected" ]
+""")
+
+    def test_diagnosis_wake_never_synchronizes_configuration(self):
+        (self.conf/'agent.conf').write_text('URL=https://example.invalid/sync\nKEY='+'ab'*32+'\n')
+        self.assertShell("""derive_keys() { :; }
+exchange() {
+  cat > "$MOCK_ROOT/sent-$PHASE"
+  if [ "$PHASE" = begin ]; then RESPONSE=$'proto=2\\naction=diagnose\\nrule=3\\n'; else RESPONSE=$'proto=2\\nresult=ok\\n'; fi
+}
+local_apply() { touch "$MOCK_ROOT/changed"; }
+apply_snapshot() { touch "$MOCK_ROOT/changed"; }
+WAKE_ID=""" + "'" + 'cd' * 16 + "'" + """
+cycle wake || exit 1
+grep -qx 'wake_id=""" + 'cd' * 16 + """' "$MOCK_ROOT/sent-begin" || exit 1
+grep -qx 'rule=3' "$MOCK_ROOT/sent-diagnose" && grep -qx 'error=本机没有这条转发规则' "$MOCK_ROOT/sent-diagnose" || exit 1
+[ ! -f "$MOCK_ROOT/changed" ] && [ ! -f "$LIB/state" ]
+""")
 
     def test_dns_is_resolved_once_before_rule_lock(self):
         getent = self.bin/'getent'

@@ -206,7 +206,9 @@ class Monitor:
             touched = {n for n in spec["route"] if n}
             if any(self.budget.get(n) == now for n in touched):
                 continue
-            if sum(t["spec"]["source"] == spec["source"] for t in self.pending.values()) >= 2:
+            # The agent runs two probes at once; a path diagnosis may be using one of them.
+            if (sum(t["spec"]["source"] == spec["source"] for t in self.pending.values())
+                    + sum(nid == spec["source"] for nid, _ in self.hub.diagnostics)) >= 2:
                 continue
             for n in touched:
                 self.budget[n] = now

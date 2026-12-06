@@ -219,6 +219,48 @@ class TransportTests(Fixture, unittest.IsolatedAsyncioTestCase):
             self.assertEqual(after[key], before[key])
         await ws.close()
 
+    async def test_admin_diagnosis_probes_through_the_agent_session(self):
+        a = self.node('entry')
+        self.ready(a)
+        child = self.call('api_account_save', dict(username='child', password='test-password', node_ids=[a]))['id']
+        rid = self.save(self.graph([a]))
+        self.settle()
+        config = self.db.execute('SELECT id FROM configurations WHERE topology_id=?', (rid,)).fetchone()['id']
+        node = database.get_node(self.db, a)
+        ws = await self.client.ws_connect(http_harness.Handler.sync_path + '/v3/ws',
+                                         headers={'Authorization': 'Bearer ' + node['key']})
+        await ws.send_json(dict(type='hello', protocol=3, version=settings.VERSION, installation_id='a' * 32,
+                                generation=node['applied_generation'], hash=node['reported_v'] or '',
+                                capabilities=['network_quality', 'network_quality_tcp']))
+        session = (await ws.receive_json(timeout=3))['session']
+        path = http_harness.Handler.panel_path + f'/api/topologies/{rid}/diagnose'
+        self.assertEqual((await self.client.post(path, json=dict(configuration=config))).status, 401)
+        with self.db:
+            database.set_setting(self.db, 'must_change', '0')
+            for token, account in (('admin-diagnose', None), ('child-diagnose', child)):
+                self.db.execute('INSERT INTO sessions(token_hash,expires,account_id) VALUES (?,?,?)',
+                                (hashlib.sha256(token.encode()).hexdigest(), int(time.time()) + 100, account))
+        cookie = lambda token: {'Cookie': settings.SESSION_COOKIE + '=' + token}
+        response = await self.client.post(path, json=dict(configuration=config), headers=cookie('child-diagnose'))
+        self.assertEqual(response.status, 403)
+        request = asyncio.create_task(self.client.post(path, json=dict(configuration=config),
+                                                       headers=cookie('admin-diagnose')))
+        probes = []
+        while len(probes) < 3:
+            message = await ws.receive_json(timeout=3)
+            if message['type'] == 'quality_probe':
+                probes.append(message)
+                await ws.send_json(dict(type='quality_result', session=session, id=message['id'],
+                                        status='ok', rtt=12.5 + len(probes)))
+        response = await asyncio.wait_for(request, 3)
+        self.assertEqual(response.status, 200)
+        data = await response.json()
+        self.assertEqual([p['protocol'] for p in probes], ['tcp-connect-v1'] * 3)
+        self.assertEqual(data['total'], dict(rtt=14.5, error=''))  # median of 13.5, 14.5, 15.5
+        self.assertEqual(data['segments'], [dict(rtt=14.5, error='')])
+        self.assertEqual(self.app['hub'].diagnostics, {})
+        await ws.close()
+
     async def test_disconnect_finishes_pending_query_without_full_timeout(self):
         nid = self.node()
         self.ready(nid)

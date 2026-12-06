@@ -9,6 +9,7 @@ import agent_v3
 import api
 import authentication
 import configurations
+import diagnosis
 import lifecycle
 import database
 import errors
@@ -29,6 +30,8 @@ class Hub:
     def __init__(self):
         self.sessions = {}
         self.queries = {}
+        # Path diagnosis probes awaiting their quality_result: (node, op) -> (session id, future).
+        self.diagnostics = {}
         self.quality = probes.Monitor(self)
         self.passive_wake = wake.Monitor(self)
         self.execution = execution.Monitor(self, failover.Engine())
@@ -291,9 +294,10 @@ class AgentSession:
             for task in (receive, wake):
                 if task:
                     task.cancel()
-            for (node_id, _), (session_id, future) in list(hub.queries.items()):
-                if node_id == nid and session_id == self.state["id"] and not future.done():
-                    future.set_exception(ConnectionResetError("Agent disconnected"))
+            for pending in (hub.queries, hub.diagnostics):
+                for (node_id, _), (session_id, future) in list(pending.items()):
+                    if node_id == nid and session_id == self.state["id"] and not future.done():
+                        future.set_exception(ConnectionResetError("Agent disconnected"))
             if self.current():
                 hub.sessions.pop(nid, None)
                 await hub.database(self.disconnected)
@@ -385,6 +389,11 @@ class AgentSession:
             self.state["quality_listener"] = data
 
     async def on_quality_result(self, data):
+        pending = self.hub.diagnostics.get((self.nid, data.get("id")))
+        if pending:
+            if pending[0] == self.state["id"] and not pending[1].done():
+                pending[1].set_result(data)
+            return
         await self.hub.quality.result(self.nid, self.state, data)
 
     async def on_query_result(self, data):
@@ -492,6 +501,23 @@ def create_app():
         response = await hub.query(nid, json_body(request, body))
         return await renewed(h, session, response)
 
+    async def topology_diagnose(request, h, body, ident):
+        """A path diagnosis waits on several nodes, so it runs here instead of in api.Request."""
+        session = await panel_session(h)
+        if not session:
+            return web.json_response({"error": "未登录或需要修改默认密码"}, status=401)
+        if not session.admin:
+            return web.json_response({"error": "仅管理员可操作"}, status=403)
+        configuration = json_body(request, body).get("configuration")
+        if type(configuration) is not int:
+            return web.json_response({"error": "请选择此链路中的配置", "field": "configuration"}, status=400)
+        try:
+            response = web.json_response(await diagnosis.run(hub, ident, configuration))
+        except errors.UserError as exc:
+            return web.json_response({"error": str(exc), "field": exc.field}, status=exc.status)
+        response.headers["Cache-Control"] = "no-store"
+        return await renewed(h, session, response)
+
     async def dispatch(request):
         body = await request.read()
         h = api.Request(
@@ -510,6 +536,9 @@ def create_app():
         query = re.fullmatch(r"nodes/([0-9]{1,19})/query", route or "")
         if query and 0 < int(query[1]) < 2**63:
             return await node_query(request, h, body, int(query[1]))
+        diagnose = re.fullmatch(r"topologies/([0-9]{1,19})/diagnose", route or "")
+        if diagnose and 0 < int(diagnose[1]) < 2**63:
+            return await topology_diagnose(request, h, body, int(diagnose[1]))
         await asyncio.to_thread(h.route, request.method)
         code, data, headers = h.response
         response = web.Response(status=code, body=data)

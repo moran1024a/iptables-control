@@ -68,6 +68,23 @@ def packet(key, token, now=None):
     return body + b"|" + hmac.new(derived, body, hashlib.sha256).hexdigest().encode()
 
 
+async def send_packet(host, port, data):
+    loop = asyncio.get_running_loop()
+    addresses = await asyncio.wait_for(loop.getaddrinfo(host, port, type=socket.SOCK_DGRAM), 3)
+    sent, failure = (False, OSError("没有可用的节点地址"))
+    for family, kind, proto, _, address in dict.fromkeys(addresses):
+        try:
+            with socket.socket(family, kind, proto) as sock:
+                sock.setblocking(False)
+                # One datagram on a fresh socket does not block; this also runs on Python 3.10.
+                sock.sendto(data, address)
+                sent = True
+        except OSError as exc:
+            failure = exc
+    if not sent:
+        raise failure
+
+
 class Monitor:
     def __init__(self, hub):
         self.hub = hub
@@ -110,22 +127,7 @@ class Monitor:
     async def send(self, item):
         nid, host, port, data, token = item
         try:
-            loop = asyncio.get_running_loop()
-            addresses = await asyncio.wait_for(
-                loop.getaddrinfo(host, port, type=socket.SOCK_DGRAM), 3
-            )
-            sent, failure = (False, OSError("没有可用的节点地址"))
-            for family, kind, proto, _, address in dict.fromkeys(addresses):
-                try:
-                    with socket.socket(family, kind, proto) as sock:
-                        sock.setblocking(False)
-                        # One datagram on a fresh socket does not block; this also runs on Python 3.10.
-                        sock.sendto(data, address)
-                        sent = True
-                except OSError as exc:
-                    failure = exc
-            if not sent:
-                raise failure
+            await send_packet(host, port, data)
         except (OSError, asyncio.TimeoutError) as exc:
             message = "唤醒发送失败：" + str(exc)[:200]
             await self.hub.database(

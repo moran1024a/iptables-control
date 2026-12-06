@@ -3,6 +3,7 @@ import hmac
 import time
 import agent_v3
 import database
+import diagnosis
 import errors
 import node_sync
 import security
@@ -44,7 +45,11 @@ def handle(self):
             conn.execute("BEGIN IMMEDIATE")
             node = conn.execute("SELECT * FROM nodes WHERE key=?", (candidate["key"],)).fetchone()
             if node:
-                if fields.get("manage"):
+                # A wake-up for a diagnosis only measures; it never synchronizes.
+                out = diagnosis.passive_request(node, fields)
+                if out is not None:
+                    pass
+                elif fields.get("manage"):
                     out = agent_v3.manage(conn, node, fields)
                     if fields.get('manage') in ('prepare', 'commit'):
                         conn.execute('UPDATE nodes SET src_ip=? WHERE id=?', (self.source_ip(), node['id']))
