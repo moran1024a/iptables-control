@@ -4,10 +4,10 @@
     2,
     3
   ],
-  "server": "0.7.0-rc.5",
-  "active_agent": "0.7.0-rc.1",
-  "passive_agent": "0.7.0-rc.5",
-  "wake_agent": "0.7.0-rc.1",
-  "manager": "0.7.0-rc.5",
-  "standalone": "0.7.0-rc.1"
+  "server": "0.7.0",
+  "active_agent": "0.7.0",
+  "passive_agent": "0.7.0",
+  "wake_agent": "0.7.0",
+  "manager": "0.7.0",
+  "standalone": "0.7.0"
 }

@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "0.7.0-rc.1"
+const version = "0.7.0"
 const configPath = "/etc/ictl/wake.conf"
 const replayPath = "/var/lib/ictl/wake-replay.json"
 

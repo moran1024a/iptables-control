@@ -88,7 +88,7 @@ def plan(c, ident, configuration):
         elif n["installed_agent"] != "passive" or n["manual_required"]:
             hop["error"] = "节点尚未完成被动 Agent 同步"
         elif agent_v3.newer(PASSIVE_SINCE, n["agent"] or "0.0.0"):
-            hop["error"] = f"被动 Agent 需更新到 {PASSIVE_SINCE}"
+            hop["error"] = "被动 Agent 需更新到 0.7.0"
         elif not wake.eligible(n):
             hop["error"] = "未开启远程唤醒"
         elif source_route:

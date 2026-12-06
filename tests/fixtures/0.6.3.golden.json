@@ -689,7 +689,7 @@
     "expires_at": null,
     "must_change": false,
     "username": "admin",
-    "version": "0.7.0-rc.5"
+    "version": "0.7.0"
    }
   ],
   "admin GET nodes": [
@@ -1668,8 +1668,8 @@
       "ts": 1796311050
      }
     ],
-    "forward_version": "0.7.0-rc.1",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0-rc.5/install-agent.sh",
+    "forward_version": "0.7.0",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/install-agent.sh",
     "node": {
      "addr": "192.0.2.1",
      "addresses": [
@@ -2103,7 +2103,7 @@
       }
      ]
     },
-    "version": "0.7.0-rc.5"
+    "version": "0.7.0"
    }
   ],
   "admin GET nodes/2": [
@@ -2141,8 +2141,8 @@
       "ts": 1796311110
      }
     ],
-    "forward_version": "0.7.0-rc.1",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0-rc.5/install-agent.sh",
+    "forward_version": "0.7.0",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/install-agent.sh",
     "node": {
      "addr": "192.0.2.2",
      "addresses": [
@@ -2489,7 +2489,7 @@
       }
      ]
     },
-    "version": "0.7.0-rc.5"
+    "version": "0.7.0"
    }
   ],
   "admin GET nodes/3": [
@@ -2502,8 +2502,8 @@
       "ts": 1796311110
      }
     ],
-    "forward_version": "0.7.0-rc.1",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0-rc.5/install-agent.sh",
+    "forward_version": "0.7.0",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/install-agent.sh",
     "node": {
      "addr": "192.0.2.3",
      "addresses": [
@@ -2789,7 +2789,7 @@
      "ports_at": 1796311110,
      "traffic": []
     },
-    "version": "0.7.0-rc.5"
+    "version": "0.7.0"
    }
   ],
   "admin GET nodes/4": [
@@ -2802,8 +2802,8 @@
       "ts": 1796311110
      }
     ],
-    "forward_version": "0.7.0-rc.1",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0-rc.5/install-agent.sh",
+    "forward_version": "0.7.0",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/install-agent.sh",
     "node": {
      "addr": "192.0.2.4",
      "addresses": [
@@ -2935,7 +2935,7 @@
      "ports": {},
      "traffic": []
     },
-    "version": "0.7.0-rc.5"
+    "version": "0.7.0"
    }
   ],
   "admin GET nodes/5": [
@@ -2948,8 +2948,8 @@
       "ts": 1796311110
      }
     ],
-    "forward_version": "0.7.0-rc.5",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0-rc.5/install-agent.sh",
+    "forward_version": "0.7.0",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/install-agent.sh",
     "node": {
      "addr": "de.example.com",
      "addresses": [
@@ -3205,7 +3205,7 @@
      "ports": {},
      "traffic": []
     },
-    "version": "0.7.0-rc.5"
+    "version": "0.7.0"
    }
   ],
   "admin GET nodes/6": [
@@ -3218,8 +3218,8 @@
       "ts": 1796311110
      }
     ],
-    "forward_version": "0.7.0-rc.1",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0-rc.5/install-agent.sh",
+    "forward_version": "0.7.0",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/install-agent.sh",
     "node": {
      "addr": "192.0.2.6",
      "addresses": [
@@ -3367,7 +3367,7 @@
      "ports": {},
      "traffic": []
     },
-    "version": "0.7.0-rc.5"
+    "version": "0.7.0"
    }
   ],
   "admin GET nodes/7": [
@@ -3380,8 +3380,8 @@
       "ts": 1796311110
      }
     ],
-    "forward_version": "0.7.0-rc.1",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0-rc.5/install-agent.sh",
+    "forward_version": "0.7.0",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/install-agent.sh",
     "node": {
      "addr": "192.0.2.7",
      "addresses": [
@@ -3658,31 +3658,31 @@
      "ports_at": 1796311110,
      "traffic": []
     },
-    "version": "0.7.0-rc.5"
+    "version": "0.7.0"
    }
   ],
   "admin GET settings": [
    200,
    {
     "components": {
-     "active_agent": "0.7.0-rc.1",
+     "active_agent": "0.7.0",
      "api": 3,
-     "manager": "0.7.0-rc.5",
-     "passive_agent": "0.7.0-rc.5",
-     "server": "0.7.0-rc.5",
-     "standalone": "0.7.0-rc.1",
+     "manager": "0.7.0",
+     "passive_agent": "0.7.0",
+     "server": "0.7.0",
+     "standalone": "0.7.0",
      "supported_apis": [
       2,
       3
      ],
-     "wake_agent": "0.7.0-rc.1"
+     "wake_agent": "0.7.0"
     },
     "failover_offline_seconds": 60,
     "panel_path": "/54d85ec414602af6",
     "public_url": "",
     "sync_path": "/586fd714ff817520abafa655",
     "username": "admin",
-    "version": "0.7.0-rc.5"
+    "version": "0.7.0"
    }
   ],
   "admin GET subscriptions": [

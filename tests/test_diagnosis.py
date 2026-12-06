@@ -99,7 +99,7 @@ class DiagnosisTests(Fixture, unittest.IsolatedAsyncioTestCase):
     async def test_passive_nodes_that_cannot_be_woken_explain_why(self):
         self.build()
         cases = [
-            ("UPDATE nodes SET agent='0.7.0-rc.1' WHERE id=?", '被动 Agent 需更新到 0.7.0-rc.4'),
+            ("UPDATE nodes SET agent='0.7.0-rc.1' WHERE id=?", '被动 Agent 需更新到 0.7.0'),
             ('UPDATE nodes SET wake_enabled=0 WHERE id=?', '未开启远程唤醒'),
         ]
         for statement, message in cases:
