@@ -41,11 +41,11 @@ describe('chain', () => {
     const { items, failures } = chain(base);
     expect(items).toEqual([
       { kind: 'node', name: 'A', passive: true },
-      { kind: 'segment', label: '失败', failed: true, error: '唤醒未响应' },
+      { kind: 'segment', label: '失败', status: 'failed', error: '唤醒未响应' },
       { kind: 'node', name: 'B', passive: false },
-      { kind: 'segment', label: '32 ms', failed: false, error: '' },
+      { kind: 'segment', label: '32 ms', status: 'ok', error: '' },
       { kind: 'node', name: 'C', passive: false },
-      { kind: 'segment', label: '18 ms', failed: false, error: '' },
+      { kind: 'segment', label: '18 ms', status: 'ok', error: '' },
       { kind: 'node', name: '目标', passive: false },
     ]);
     expect(failures).toEqual([{ from: 'A', to: 'B', error: '唤醒未响应' }]);
@@ -60,9 +60,20 @@ describe('chain', () => {
     expect(failures).toEqual([{ from: 'A', to: '目标', error: '原因未知' }]);
   });
 
+  it('marks a segment between two measured nodes as not estimable, not failed', () => {
+    const { items, failures } = chain({
+      ...base,
+      nodes: base.nodes.map((node) => ({ ...node, rtt: node.rtt ?? 20, error: '' })),
+      segments: [{ rtt: null, error: '测量结果波动，无法估算此段延迟' }, ...base.segments.slice(1)],
+      total: { rtt: 20, error: '' },
+    });
+    expect(items[1]).toEqual({ kind: 'segment', label: '无法估算', status: 'unknown', error: '测量结果波动，无法估算此段延迟' });
+    expect(failures).toEqual([]);
+  });
+
   it('treats a missing segment as failed', () => {
     const { items, failures } = chain({ ...base, segments: base.segments.slice(0, 2) });
-    expect(items[5]).toEqual({ kind: 'segment', label: '失败', failed: true, error: '' });
+    expect(items[5]).toEqual({ kind: 'segment', label: '失败', status: 'failed', error: '' });
     expect(failures.map((item) => `${item.from} → ${item.to}`)).toEqual(['A → B', 'C → 目标']);
   });
 });

@@ -4,7 +4,7 @@
 set -u
 umask 077
 
-VERSION="0.7.0-rc.4"
+VERSION="0.7.0-rc.5"
 BIN="/usr/local/lib/ictl/passive.sh"
 CONF_DIR="/etc/ictl"
 CONF="$CONF_DIR/agent.conf"
@@ -1195,14 +1195,18 @@ diagnose() {
     ip="$(sed -nE "s/^-A ICTL-PRE (.* )?-p tcp .*--dport $lport -j DNAT --to-destination ([0-9.]+):$tport\$/\\2/p" "$KERNEL" 2>/dev/null | head -n 1)"
     if ! valid_ipv4 "$ip"; then
       error="转发规则未安装"
-    else
-      for i in 1 2 3; do
-        if ms="$(tcp_handshake_ms "$ip" "$tport")" && [[ "$ms" =~ ^[0-9]+\.[0-9]+$ ]]; then
-          samples+="${samples:+,}$ms"
-        fi
-      done
-      [ -n "$samples" ] || error="TCP 建连失败或超时"
     fi
+  fi
+  # Read the installed rule under the manager lock. Neither probing the snapshot
+  # nor returning the result needs to hold up a configuration change.
+  if [ "${ICTL_MANAGER_LOCK_HELD:-0}" = 1 ]; then flock -u 8 || return 1; fi
+  if [ -z "$error" ]; then
+    for i in 1 2 3; do
+      if ms="$(tcp_handshake_ms "$ip" "$tport")" && [[ "$ms" =~ ^[0-9]+\.[0-9]+$ ]]; then
+        samples+="${samples:+,}$ms"
+      fi
+    done
+    [ -n "$samples" ] || error="TCP 建连失败或超时"
   fi
   PHASE=diagnose
   request="$(mktemp /run/ictl.XXXXXX)" || return 1

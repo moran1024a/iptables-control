@@ -13,7 +13,8 @@ CREATE TABLE accounts (
   cycle_unit TEXT CHECK(cycle_unit IN ('day','month','quarter','year')),
   cycle_count INTEGER CHECK(cycle_count BETWEEN 1 AND 999),
   cycle_anchor TEXT,
-  cycle_start INTEGER
+  cycle_start INTEGER,
+  cycle_rule_cutoff INTEGER
 );
 CREATE TABLE item_groups (
   id INTEGER PRIMARY KEY,
@@ -140,6 +141,10 @@ CREATE TABLE traffic_epochs (
  node_id INTEGER NOT NULL, rule_id INTEGER NOT NULL, protocol TEXT NOT NULL, epoch TEXT NOT NULL,
  up TEXT NOT NULL, down TEXT NOT NULL, up_packets TEXT NOT NULL, down_packets TEXT NOT NULL,
  updated INTEGER NOT NULL, quality TEXT NOT NULL, PRIMARY KEY(node_id,rule_id,protocol,epoch)
+);
+CREATE TABLE retired_traffic_rules (
+ rule_id INTEGER PRIMARY KEY, node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+ retired_at INTEGER
 );
 CREATE TABLE metric_windows (
  node_id INTEGER NOT NULL, window INTEGER NOT NULL, data TEXT NOT NULL,

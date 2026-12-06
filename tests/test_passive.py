@@ -82,6 +82,23 @@ grep -qx 'rule=3' "$MOCK_ROOT/sent-diagnose" && grep -qx 'error=本机没有这�
 [ ! -f "$MOCK_ROOT/changed" ] && [ ! -f "$LIB/state" ]
 """)
 
+    def test_diagnosis_releases_manager_lock_before_the_handshakes(self):
+        (self.conf / 'agent.conf').write_text('URL=https://example.invalid/sync\nKEY=' + 'ab' * 32 + '\n')
+        self.assertShell(r"""
+printf 'v=abc\n5 both 10005 127.0.0.1 443\n' > "$CONFIG"
+printf '%s\n' '-A ICTL-PRE -p tcp -m tcp --dport 10005 -j DNAT --to-destination 127.0.0.1:443' > "$KERNEL"
+derive_keys() { :; }
+exchange() {
+  cat > "$MOCK_ROOT/sent-$PHASE"
+  if [ "$PHASE" = begin ]; then RESPONSE=$'proto=2\naction=diagnose\nrule=5\n'
+  else RESPONSE=$'proto=2\nresult=ok\n'; fi
+}
+tcp_handshake_ms() { flock -n "${LOCK%.lock}-manager.lock" true && echo 1.000; }
+WAKE_ID=abababababababababababababababab
+with_sync cycle wake || exit 1
+grep -qx 'samples=1.000,1.000,1.000' "$MOCK_ROOT/sent-diagnose"
+""")
+
     def test_dns_is_resolved_once_before_rule_lock(self):
         getent = self.bin/'getent'
         getent.write_text('#!/bin/sh\necho lookup >> "$MOCK_ROOT/dns-count"\necho "192.0.2.1 STREAM example.test"\n')

@@ -42,7 +42,7 @@ def handle(self):
                     raise errors.UserError("重复字段")
                 fields[k] = v.strip()
         with conn:
-            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("BEGIN" if fields.get("manage") in ("asset", "asset-range") else "BEGIN IMMEDIATE")
             node = conn.execute("SELECT * FROM nodes WHERE key=?", (candidate["key"],)).fetchone()
             if node:
                 # A wake-up for a diagnosis only measures; it never synchronizes.

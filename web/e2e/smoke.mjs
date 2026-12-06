@@ -60,8 +60,9 @@ try {
   page.setDefaultTimeout(10000);
   page.on('pageerror', (error) => problems.push(`[${step}] page error: ${error.message}`));
   page.on('console', (message) => {
-    // Failed sign-in and the signed-out probe are expected to log a 401 resource error.
-    if (message.type() === 'error' && !/status of 401/.test(message.text())) problems.push(`[${step}] console: ${message.text()}`);
+    const expected401 = /status of 401/.test(message.text());
+    const expected409 = step === 'password edit conflict' && /status of 409/.test(message.text());
+    if (message.type() === 'error' && !expected401 && !expected409) problems.push(`[${step}] console: ${message.text()}`);
   });
   const go = async (hash) => {
     await page.evaluate((h) => (location.hash = h), hash);
@@ -207,6 +208,22 @@ try {
     'note and cycle are saved');
   assert(saved.max_configs === 2 && saved.traffic[nodeId('香港入口')]?.limit_gb === 10 && saved.hidden_node_ids.includes(nodeId('东京中转')),
     'both detail sections are saved');
+  step = 'password edit conflict';
+  const basic = section('基本信息');
+  await basic.getByLabel('重置密码', { exact: true }).fill('stale-draft-password');
+  const reloaded = page.waitForResponse(async (response) =>
+    response.url() === server.url + 'api/accounts' && response.request().method() === 'GET' &&
+    (await response.json()).accounts.find((a) => a.id === saved.id)?.revision === saved.revision + 1);
+  assert((await page.request.patch(server.url + 'api/accounts/' + saved.id, {
+    data: { password: 'smoke-member-password', revision: saved.revision },
+  })).ok(), 'another administrator resets the password');
+  await (await reloaded).finished();
+  await basic.getByRole('button', { name: '保存' }).click();
+  await basic.getByText('账户已变更，请刷新后重试').waitFor();
+  await basic.getByRole('button', { name: '重新载入' }).click();
+  await basic.getByRole('button', { name: '取消' }).waitFor({ state: 'hidden' });
+
+  step = 'subaccount';
   assert((await page.request.post(server.url + 'api/accounts', { data: { username: 'smoke-other', password: 'smoke-other-password' } })).ok(),
     'second account for the search');
   await page.getByRole('link', { name: '用户', exact: true }).first().click();

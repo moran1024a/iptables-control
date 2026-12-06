@@ -1,6 +1,8 @@
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 from test_server import Fixture
-import database, errors, migrations
+import database, errors, migrations, settings
 
 
 class MigrationTests(Fixture, unittest.TestCase):
@@ -18,6 +20,17 @@ class MigrationTests(Fixture, unittest.TestCase):
 
     def test_database_uses_write_ahead_log(self):
         self.assertEqual(self.db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+
+    def test_read_only_database_path_escapes_uri_delimiters(self):
+        path = Path(settings.DB_PATH).with_name("db?#.sqlite")
+        with patch.object(settings, "DB_PATH", str(path)):
+            migrations.init_db().close()
+            conn = database.read_db()
+            try:
+                self.assertEqual(conn.execute("PRAGMA database_list").fetchone()[2], str(path))
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], settings.DATABASE_VERSION)
+            finally:
+                conn.close()
 
 
 if __name__ == "__main__":

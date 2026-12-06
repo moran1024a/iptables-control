@@ -129,6 +129,14 @@ def upgrade_608(conn):
         conn.execute("ALTER TABLE accounts ADD COLUMN " + column)
 
 
+def upgrade_609(conn):
+    conn.execute("ALTER TABLE accounts ADD COLUMN cycle_rule_cutoff INTEGER")
+    conn.execute("""CREATE TABLE retired_traffic_rules (
+        rule_id INTEGER PRIMARY KEY, node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+        retired_at INTEGER
+    )""")
+
+
 # user_version -> (backup suffix, step to the next version). 603 is 0.6.0.
 UPGRADES = {
     603: (".pre-0.6.4.bak", upgrade_604),
@@ -136,4 +144,5 @@ UPGRADES = {
     605: (".pre-0.6.4-rc.3.bak", upgrade_606),
     606: (".pre-607.bak", upgrade_607),
     607: (".pre-608.bak", upgrade_608),
+    608: (".pre-609.bak", upgrade_609),
 }

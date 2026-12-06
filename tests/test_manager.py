@@ -60,6 +60,38 @@ fetch_component() { if [ "$1" = manage.sh ]; then cp "$CASE_ROOT/manager" "$3"; 
     def run_manager(self,code='perform_sync'):
         return subprocess.run(['bash','-c',self.setup+'\n'+code],env=self.env,text=True,capture_output=True,timeout=10)
 
+    def test_component_download_resumes_at_last_verified_chunk(self):
+        payload = bytes(range(256)) * 1025
+        artifact = self.root / "artifact"
+        artifact.write_bytes(payload)
+        result = self.run_manager(r'''
+ICTL_LIBRARY=1 source "$CASE_ROOT/manager"
+source "''' + str(ROOT/'agent/control.sh') + r'''"
+REPLY='asset_ranges=1'
+control_request() {
+  local offset size
+  offset="$(sed -n 's/^offset=//p')"
+  printf '%s\n' "$offset" >> "$CASE_ROOT/offsets"
+  if [ "$offset" -gt 0 ] && [ -f "$CASE_ROOT/fail-range" ]; then echo bad; return; fi
+  size="$(wc -c < "$CASE_ROOT/artifact")"
+  {
+    printf 'size=%s\n' "$size"
+    dd if="$CASE_ROOT/artifact" iflag=skip_bytes,count_bytes skip="$offset" count=262144 status=none
+  } > "$1"
+  echo 200
+}
+sum="$(sha256_hex < "$CASE_ROOT/artifact")"
+touch "$CASE_ROOT/fail-range"
+if fetch_component active "$sum" "$CASE_ROOT/downloaded"; then exit 1; fi
+[ ! -f "$CASE_ROOT/downloaded" ] || exit 1
+rm "$CASE_ROOT/fail-range"
+fetch_component active "$sum" "$CASE_ROOT/downloaded"
+''')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.root / "downloaded").read_bytes(), payload)
+        self.assertEqual((self.root / "offsets").read_text().splitlines(), ["0", "262144", "262144", "262144", "262144"])
+        self.assertFalse((self.root / "downloaded.partial").exists())
+
     def existing(self):
         (self.root/'lib/agent-kind').write_text('active')
         (self.root/'lib/config').write_text('old config')

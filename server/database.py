@@ -1,6 +1,7 @@
 import os
 import sqlite3
 from contextlib import contextmanager
+from pathlib import Path
 import errors
 import settings
 
@@ -45,7 +46,7 @@ def backup_database(conn, path):
 
 def read_db():
     conn = sqlite3.connect(
-        "file:" + os.path.abspath(settings.DB_PATH) + "?mode=ro", uri=True, timeout=10
+        Path(settings.DB_PATH).absolute().as_uri() + "?mode=ro", uri=True, timeout=10
     )
     conn.row_factory = sqlite3.Row
     return conn

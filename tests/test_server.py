@@ -26,7 +26,9 @@ import topology
 
 
 def strip_cycle_schema(c):
-    for column in ("note", "created_at", "last_login", "cycle_unit", "cycle_count", "cycle_anchor", "cycle_start"):
+    c.execute("DROP TABLE retired_traffic_rules")
+    for column in ("note", "created_at", "last_login", "cycle_unit", "cycle_count", "cycle_anchor",
+                   "cycle_start", "cycle_rule_cutoff"):
         c.execute(f"ALTER TABLE accounts DROP COLUMN {column}")
 
 

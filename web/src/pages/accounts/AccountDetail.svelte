@@ -40,10 +40,9 @@
   const saving = $derived(inFlight || (pending !== null && !!account && account.revision <= pending));
   let leaving = false;
 
-  /** Every save uses the latest polled revision and resolves with it; the sections rebase once the list moves past it. */
-  async function commit(body: AccountSave): Promise<number> {
+  async function commit(body: AccountSave, draftRevision?: number): Promise<number> {
     if (!account) throw new Error('子账户不存在或已删除');
-    const revision = account.revision;
+    const revision = draftRevision ?? account.revision;
     inFlight = true;
     try {
       await patch(`accounts/${id}`, { ...body, revision });
@@ -134,14 +133,21 @@
     {/if}
     {#if account.deleting}
       <Alert tone="warn" title="正在删除此子账户">
-        登录、订阅和转发已停止。{account.cleanup_nodes ? `还有 ${account.cleanup_nodes} 个节点需要确认清除该账户的转发规则，` : '等待清理完成，'}之后其链路、目标、配置、订阅和账户将永久删除。
+        登录和订阅已停止。{account.cleanup_nodes ? `等待 ${account.cleanup_nodes} 个节点确认撤回转发规则。` : '正在完成清理。'}清理结束后，账户及其业务数据将永久删除。
       </Alert>
     {:else}
       {#if !account.enabled}
-        <Alert tone="info">此账户已停用：无法登录，订阅和转发已暂停。链路、入口端口和订阅链接都保留，重新启用后自动恢复。</Alert>
+        <Alert tone="info">此账户已停用，登录和订阅已暂停。重新启用后将自动恢复。</Alert>
       {/if}
       {#if account.expired}
-        <Alert tone="warn">此账户已到期：无法登录，订阅和转发已暂停，数据保留。在「基本信息」中延长或清除到期时间后自动恢复。</Alert>
+        <Alert tone="warn">此账户已到期，登录和订阅已暂停。延长或清除到期时间后将自动恢复。</Alert>
+      {/if}
+      {#if !account.enabled || account.expired}
+        {#if account.cleanup_nodes}
+          <Alert tone="warn">等待 {account.cleanup_nodes} 个节点确认撤回转发规则。节点同步前，已有规则可能仍在转发。</Alert>
+        {:else}
+          <Alert tone="info">转发已暂停。</Alert>
+        {/if}
       {/if}
       <div class="grid items-start gap-4 lg:grid-cols-2">
         <div class="flex min-w-0 flex-col gap-4">

@@ -4,7 +4,7 @@
 
 **当前版本为 0.6.5**，支持子账户、可视化拓扑、多入口与多目标、权重灾备、订阅和 7 天网络质量图。主动节点使用 Go + nftables，被动节点使用 Bash + iptables。
 
-**测试版：0.7.0-rc.4** 已发布，网络质量新增链路诊断，可逐跳测量从入口到目标的 TCP 延迟，并包含 0.7.0-rc.3 的流量重置周期与停用暂停、0.7.0-rc.2 的独立「用户」菜单和 0.7.0-rc.1 的代码整理。可从 0.6.0 及以上版本直接升级，更早版本请先升级到 0.6.5；从 0.6.x 升级后需更新各节点 Agent，从 0.7.0-rc.1～rc.3 升级只需更新服务端，被动节点参与诊断需更新到 0.7.0-rc.4 并开启远程唤醒。详见 [Releases](https://github.com/moran1024a/iptables-control/releases) 和[更新记录](CHANGELOG.md)。下文命令仍使用正式版 0.6.5。
+**测试版：0.7.0-rc.5** 已发布，修复流量周期分界的计费、已删除规则计数的清理、子账户密码修改冲突和链路诊断中的若干问题，并包含 0.7.0-rc.4 的链路诊断、0.7.0-rc.3 的流量重置周期与停用暂停、0.7.0-rc.2 的独立「用户」菜单和 0.7.0-rc.1 的代码整理。可从 0.6.0 及以上版本直接升级，更早版本请先升级到 0.6.5；从 0.6.x 升级后需更新各节点 Agent，从 0.7.0-rc.1～rc.4 升级后建议在节点执行 `sudo ictl --update` 更新被动 Agent 和管理器。被动节点参与诊断需开启远程唤醒。数据库升级到 609 后，回退须恢复升级前备份。详见 [Releases](https://github.com/moran1024a/iptables-control/releases) 和[更新记录](CHANGELOG.md)。下文命令仍使用正式版 0.6.5。
 
 [下载版本](https://github.com/moran1024a/iptables-control/releases) · [更新记录](CHANGELOG.md) · [问题反馈](https://github.com/moran1024a/iptables-control/issues)
 

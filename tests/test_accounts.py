@@ -16,6 +16,7 @@ import errors
 import execution
 import failover
 import forwarding
+import lifecycle
 import migrations
 import quotas
 import settings
@@ -730,14 +731,22 @@ class AccountTests(Fixture, unittest.TestCase):
         self.assertEqual(state(), (used, start, revision))
         self.tick(end)
         self.assertEqual(state(), ("0", end, revision))
-        self.report(nid, rule["id"], 601)
+        with patch("time.time", return_value=end + 1):
+            self.report(nid, rule["id"], 600_000_501)
+        self.assertEqual(state(), ("0", end, revision))
+        with patch("time.time", return_value=end + 2):
+            self.report(nid, rule["id"], 600_000_601)
         self.tick(end + 5)
         self.assertEqual(state(), ("100", end, revision))
         # A server that was down across several boundaries resets once, to the latest one.
         later = end + 3 * 86400
         self.tick(later + 10)
         self.assertEqual(state(), ("0", later, revision))
-        self.report(nid, rule["id"], 701)
+        with patch("time.time", return_value=later + 11):
+            self.report(nid, rule["id"], 700_000_601)
+        self.assertEqual(state(), ("0", later, revision))
+        with patch("time.time", return_value=later + 12):
+            self.report(nid, rule["id"], 700_000_701)
         self.tick(later + 20)
         self.assertEqual(state(), ("100", later, revision))
         # A changed cycle keeps this period's usage and starts counting at its own current boundary.
@@ -751,6 +760,62 @@ class AccountTests(Fixture, unittest.TestCase):
         self.assertEqual((self.current(aid)["cycle"], self.current(aid)["cycle_end"]), (None, None))
         self.tick(later + 400 * 86400)
         self.assertEqual(quotas.node_view(self.db, aid)[nid]["used"], "100")
+
+    def test_counter_can_advance_the_cycle_before_the_scheduler(self):
+        nid, aid, _, tid, rule = self.member_link(limit=1)
+        today = datetime.datetime.now(quotas.TZ).date().isoformat()
+        self.account(aid, cycle=dict(unit="day", count=1, anchor=today))
+        _, end = quotas.period("day", 1, today, int(time.time()))
+        self.report(nid, rule["id"], 1)
+        with patch("time.time", return_value=end + 1):
+            self.report(nid, rule["id"], quotas.GB + 1)
+        self.tick(end + 1)
+        self.assertEqual(self.config(tid)["state"], "active")
+        self.assertEqual(quotas.node_view(self.db, aid)[nid]["used"], "0")
+        with patch("time.time", return_value=end + 2):
+            self.report(nid, rule["id"], quotas.GB + 2)
+        self.assertEqual(quotas.node_view(self.db, aid)[nid]["used"], "1")
+
+    def test_counter_restarted_after_the_node_reported_this_period_is_billed(self):
+        nid, aid, _, tid, rule = self.member_link(limit=1)
+        today = datetime.datetime.now(quotas.TZ).date().isoformat()
+        self.account(aid, cycle=dict(unit="day", count=1, anchor=today))
+        _, end = quotas.period("day", 1, today, int(time.time()))
+        self.report(nid, rule["id"], 1)
+        with patch("time.time", return_value=end + 1):
+            self.report(nid, rule["id"], 101)
+        self.assertEqual(quotas.node_view(self.db, aid)[nid]["used"], "0")
+        # A reboot after that report starts a new counter, entirely inside this period.
+        with patch("time.time", return_value=end + 2):
+            self.report(nid, rule["id"], 50, epoch="b" * 32)
+        self.assertEqual(quotas.node_view(self.db, aid)[nid]["used"], "50")
+        # A new counter in the first report after a boundary may hold bytes from before it.
+        _, later = quotas.period("day", 1, today, end + 1)
+        with patch("time.time", return_value=later + 1):
+            self.report(nid, rule["id"], 70, epoch="c" * 32)
+        self.assertEqual(quotas.node_view(self.db, aid)[nid]["used"], "0")
+
+    def test_retired_counter_is_pruned_only_after_cleanup_and_does_not_rebill(self):
+        nid, aid, _, tid, rule = self.member_link(limit=1)
+        rid = rule["id"]
+        self.report(nid, rid, 15)
+        self.account(aid, enabled=False)
+        self.tick()
+        cleanup_time = int(time.time()) + settings.RETENTION + 10
+        lifecycle.cleanup_traffic(self.db, cleanup_time)
+        self.assertIsNone(self.db.execute(
+            "SELECT retired_at FROM retired_traffic_rules WHERE rule_id=?", (rid,)).fetchone()[0])
+        self.ack(nid)
+        self.tick()
+        lifecycle.cleanup_traffic(self.db, cleanup_time)
+        self.assertEqual(self.db.execute(
+            "SELECT retired_at FROM retired_traffic_rules WHERE rule_id=?", (rid,)).fetchone()[0], cleanup_time)
+        lifecycle.cleanup_traffic(self.db, cleanup_time + settings.RETENTION + 1)
+        for table in ("traffic_epochs", "traffic_rule_owners", "retired_traffic_rules"):
+            self.assertIsNone(self.db.execute(f"SELECT 1 FROM {table} WHERE rule_id=?", (rid,)).fetchone())
+        self.report(nid, rid, 15)
+        self.assertFalse(self.db.execute("SELECT 1 FROM traffic_epochs WHERE rule_id=?", (rid,)).fetchone())
+        self.assertEqual(quotas.node_view(self.db, aid)[nid]["used"], "15")
 
     def test_quota_gated_config_recovers_after_cycle_reset(self):
         nid, aid, user, tid, rule = self.member_link(limit=1)
@@ -831,6 +896,7 @@ class AccountTests(Fixture, unittest.TestCase):
         self.assertEqual(self.request("GET", path)[0], 200)
         self.account(aid, enabled=False)
         self.call_api("GET", "me", user, expect=401)
+        self.assertEqual(self.current(aid)["cleanup_nodes"], 1)
         self.assertFalse(self.db.execute("SELECT 1 FROM sessions WHERE account_id=?", (aid,)).fetchone())
         self.assertEqual(self.request("GET", path)[0], 404)
         self.tick()
@@ -848,6 +914,7 @@ class AccountTests(Fixture, unittest.TestCase):
         self.ack(nid)
         self.tick()
         self.assertFalse(self.db.execute("SELECT 1 FROM retirements").fetchone())
+        self.assertEqual(self.current(aid)["cleanup_nodes"], 0)
         self.assertIn(rule["port"], forwarding.reserved(self.db, nid))
         target = self.target()
         graph = self.graph([nid], target)
@@ -911,11 +978,13 @@ class AccountTests(Fixture, unittest.TestCase):
             self.db.execute("PRAGMA user_version=607")
         self.db.close()
         self.db = migrations.init_db()
-        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], 608)
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], settings.DATABASE_VERSION)
         self.assertTrue(Path(settings.DB_PATH + ".pre-608.bak").is_file())
+        self.assertTrue(Path(settings.DB_PATH + ".pre-609.bak").is_file())
         row = self.db.execute("SELECT * FROM accounts").fetchone()
         self.assertEqual((row["username"], row["max_configs"], row["expires_at"], row["note"]), ("member", 3, expires, ""))
-        for column in ("created_at", "last_login", "cycle_unit", "cycle_count", "cycle_anchor", "cycle_start"):
+        for column in ("created_at", "last_login", "cycle_unit", "cycle_count", "cycle_anchor",
+                       "cycle_start", "cycle_rule_cutoff"):
             self.assertIsNone(row[column], column)
         self.assertEqual(self.call_api("GET", "me", member)["expires_at"], expires)
         self.assertEqual((self.current(aid)["cycle"], self.current(aid)["traffic"][str(nid)]["limit_gb"]), (None, 5))

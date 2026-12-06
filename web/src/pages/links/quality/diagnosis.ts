@@ -12,7 +12,9 @@ export function latency(rtt: number | null): string {
 
 export type ChainItem =
   | { kind: 'node'; name: string; passive: boolean }
-  | { kind: 'segment'; label: string; failed: boolean; error: string };
+  | { kind: 'segment'; label: string; status: SegmentStatus; error: string };
+/** "unknown": both ends were measured but their difference does not give this segment. */
+export type SegmentStatus = 'ok' | 'failed' | 'unknown';
 export interface Failure { from: string; to: string; error: string }
 
 /** Nodes interleaved with the segments between them, ending with the target, plus every failed segment. */
@@ -21,11 +23,14 @@ export function chain(diagnosis: Diagnosis): { items: ChainItem[]; failures: Fai
   const failures: Failure[] = [];
   diagnosis.nodes.forEach((node, index) => {
     items.push({ kind: 'node', name: node.name, passive: node.mode === 'passive' });
-    const segment = diagnosis.segments[index] ?? { rtt: null, error: '' };
-    const failed = segment.rtt == null;
-    items.push({ kind: 'segment', label: latency(segment.rtt), failed, error: segment.error });
-    const to = diagnosis.nodes[index + 1]?.name ?? diagnosis.target.name;
-    if (failed) failures.push({ from: node.name, to, error: segment.error || '原因未知' });
+    const given = diagnosis.segments[index];
+    const segment = given ?? { rtt: null, error: '' };
+    const next = diagnosis.nodes[index + 1];
+    const measured = node.rtt != null && (!next || next.rtt != null);
+    const status: SegmentStatus = segment.rtt != null ? 'ok' : given && measured ? 'unknown' : 'failed';
+    items.push({ kind: 'segment', label: status === 'unknown' ? '无法估算' : latency(segment.rtt), status, error: segment.error });
+    const to = next?.name ?? diagnosis.target.name;
+    if (status === 'failed') failures.push({ from: node.name, to, error: segment.error || '原因未知' });
   });
   items.push({ kind: 'node', name: diagnosis.target.name, passive: false });
   return { items, failures };

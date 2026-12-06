@@ -95,7 +95,11 @@ class V3Tests(Fixture, unittest.TestCase):
 
     def test_cumulative_uint64_deduplicates_reorders_and_adds_epochs(self):
         nid = self.node()
-        row = dict(rule_id=1, protocol='tcp', epoch='a'*32, up=str(2**63+17), down='30', up_packets='5', down_packets='3')
+        self.ready(nid)
+        self.save(self.graph([nid]))
+        self.settle()
+        rule = self.db.execute("SELECT id FROM rules WHERE node_id=?", (nid,)).fetchone()[0]
+        row = dict(rule_id=rule, protocol='tcp', epoch='a'*32, up=str(2**63+17), down='30', up_packets='5', down_packets='3')
         with self.db:
             for _ in range(2):
                 agent_v3.accept_traffic(self.db, nid, [row])
@@ -106,6 +110,21 @@ class V3Tests(Fixture, unittest.TestCase):
         self.assertEqual(totals['down'], '60')
         with self.assertRaises(errors.UserError):
             agent_v3.accept_traffic(self.db, nid, [{**row, 'up':str(2**64)}])
+
+    def test_asset_ranges_share_the_legacy_artifact_and_preserve_binary_bytes(self):
+        nid = self.node()
+        payload = bytes(range(256)) * 1025
+        component = Path(self.temp.name) / "asset"
+        component.write_bytes(payload)
+        node = database.get_node(self.db, nid)
+        fields = dict(t=str(int(time.time())), name="ictl-wake-linux-amd64")
+        with patch.object(agent_v3, "artifact_path", return_value=component):
+            self.assertEqual(agent_v3.manage(self.db, node, dict(fields, manage="asset")), payload)
+            before = agent_v3.manage(self.db, node, dict(fields, manage="asset-range", offset="0"))
+            after = agent_v3.manage(self.db, node, dict(fields, manage="asset-range", offset="262144"))
+            self.assertEqual(before.partition(b"\n")[2] + after.partition(b"\n")[2], payload)
+            with self.assertRaises(errors.UserError):
+                agent_v3.manage(self.db, node, dict(fields, manage="asset-range", offset=str(len(payload) + 1)))
 
     def test_manual_handover_is_confirmed_and_stale_receipt_cannot_resume(self):
         nid=self.node()

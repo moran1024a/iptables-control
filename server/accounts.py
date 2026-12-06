@@ -73,11 +73,13 @@ def listing(c):
         ident = row["id"]
         grants = database.allowed_nodes(c, ident)
         cleanup = c.execute(
-            "SELECT COUNT(DISTINCT r.node_id) FROM retirements r "
-            "JOIN configurations f ON f.id=r.configuration_id "
-            "JOIN topologies t ON t.id=f.topology_id "
-            "JOIN item_groups g ON g.id=t.group_id WHERE g.account_id=?",
-            (ident,),
+            "SELECT COUNT(DISTINCT pending.node_id) FROM ("
+            "SELECT configuration_id,node_id FROM retirements "
+            "UNION ALL SELECT configuration_id,node_id FROM rules WHERE ?"
+            ") pending JOIN configurations f ON f.id=pending.configuration_id "
+            "JOIN topologies t ON t.id=f.topology_id JOIN item_groups g ON g.id=t.group_id "
+            "WHERE g.account_id=?",
+            (bool(pause_reason(row, now)) or row["expiring"], ident),
         ).fetchone()[0]
         cycle = quotas.account_cycle(row)
         start, end = quotas.period(**cycle, now=now) if cycle else (None, None)
@@ -148,14 +150,15 @@ def save(c, body, ident=None):
     # A changed cycle keeps this period's usage; its new boundaries apply from the next reset.
     if cycle:
         start = old["cycle_start"] if cycle == old_cycle else quotas.period(**cycle, now=now)[0]
-        columns = (cycle["unit"], cycle["count"], cycle["anchor"], start)
+        cutoff = old["cycle_rule_cutoff"] if cycle == old_cycle else None
+        columns = (cycle["unit"], cycle["count"], cycle["anchor"], start, cutoff)
     else:
-        columns = (None,) * 4
+        columns = (None,) * 5
     columns = (name, hashed, enabled, max_configs, expires, remark, *columns)
     if not old:
         ident = c.execute(
             "INSERT INTO accounts(username,password_hash,enabled,max_configs,expires_at,note,"
-            "cycle_unit,cycle_count,cycle_anchor,cycle_start,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "cycle_unit,cycle_count,cycle_anchor,cycle_start,cycle_rule_cutoff,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (*columns, now),
         ).lastrowid
         c.executemany(
@@ -164,7 +167,7 @@ def save(c, body, ident=None):
         )
     else:
         c.execute("UPDATE accounts SET username=?,password_hash=?,enabled=?,max_configs=?,expires_at=?,note=?,"
-                  "cycle_unit=?,cycle_count=?,cycle_anchor=?,cycle_start=?,revision=revision+1 WHERE id=?",
+                  "cycle_unit=?,cycle_count=?,cycle_anchor=?,cycle_start=?,cycle_rule_cutoff=?,revision=revision+1 WHERE id=?",
                   (*columns, ident))
         # Disabling only pauses forwarding (see execution.tick); links and ports are kept.
         if reset or not enabled or old["username"] != name:

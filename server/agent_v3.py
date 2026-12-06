@@ -44,7 +44,7 @@ def newer(candidate, current):
     return a is not None and (b is None or a > b)
 
 
-def artifact(name):
+def artifact_path(name):
     allowed = {
         "ictl-active-linux-amd64",
         "ictl-active-linux-arm64",
@@ -64,6 +64,11 @@ def artifact(name):
     path = next((p for p in candidates if p.is_file()), None)
     if path is None:
         raise errors.UserError("组件尚未构建：" + name, status=503)
+    return path
+
+
+def artifact(name):
+    path = artifact_path(name)
     return (path, hashlib.sha256(path.read_bytes()).hexdigest())
 
 
@@ -231,12 +236,18 @@ def accept_traffic(conn, nid, rows):
     keys = ("up", "down", "up_packets", "down_packets")
     acknowledgments = []
     deltas = {}
+    unassigned = {}
     owners = {}
+    cycles = {}
+    known = {}
+    now = int(time.time())
+    # When this node last reported traffic, before this batch is stored.
+    last_report = conn.execute("SELECT MAX(updated) FROM traffic_epochs WHERE node_id=?", (nid,)).fetchone()[0] or 0
     for item in rows:
         if (
             not isinstance(item, dict)
             or type(item.get("rule_id")) is not int
-            or item["rule_id"] < 1
+            or not 0 < item["rule_id"] < 2**63
             or (item.get("protocol") not in ("tcp", "udp"))
             or (not re.fullmatch("[a-f0-9]{32}", str(item.get("epoch", ""))))
         ):
@@ -251,27 +262,46 @@ def accept_traffic(conn, nid, rows):
             ):
                 raise errors.UserError("无效累计值")
             values.append(int(value))
-        ident = (nid, item["rule_id"], item["protocol"], item["epoch"])
+        rid = item["rule_id"]
+        ident = (nid, rid, item["protocol"], item["epoch"])
         old = conn.execute(
             "SELECT * FROM traffic_epochs WHERE node_id=? AND rule_id=? AND protocol=? AND epoch=?",
             ident,
         ).fetchone()
         if old:
             values = [max(value, int(old[key])) for key, value in zip(keys, values)]
-        delta = values[0] + values[1] - (int(old["up"]) + int(old["down"]) if old else 0)
-        if delta:
-            rid = item["rule_id"]
-            if rid not in owners:
-                owner = conn.execute("SELECT account_id FROM traffic_rule_owners WHERE rule_id=? AND node_id=?",
-                                     (rid, nid)).fetchone()
-                owners[rid] = owner["account_id"] if owner else None
-            if (account_id := owners[rid]) is not None:
+        if rid not in owners:
+            owners[rid] = conn.execute(
+                "SELECT a.* FROM accounts a JOIN traffic_rule_owners r ON r.account_id=a.id "
+                "WHERE r.rule_id=? AND r.node_id=?", (rid, nid),
+            ).fetchone()
+        owner = owners[rid]
+        if owner is not None and owner["id"] not in cycles:
+            cycles[owner["id"]] = quotas.cycle_baseline(conn, owner, now)[:2]
+        if not old and owner is None and rid not in known:
+            known[rid] = conn.execute(
+                "SELECT 1 FROM rules WHERE id=? AND node_id=? "
+                "UNION ALL SELECT 1 FROM retired_traffic_rules WHERE rule_id=? AND node_id=?",
+                (rid, nid, rid, nid),
+            ).fetchone() is not None
+        # Acknowledge archives that the server has already pruned without recreating their counters.
+        if old or owner is not None or known.get(rid):
+            delta = values[0] + values[1] - (int(old["up"]) + int(old["down"]) if old else 0)
+            if delta and owner is not None:
+                account_id = owner["id"]
                 deltas[account_id] = deltas.get(account_id, 0) + delta
-        quality = str(item.get("quality", "ok"))[:160]
-        conn.execute(
-            "INSERT OR REPLACE INTO traffic_epochs VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (*ident, *(str(v) for v in values), int(time.time()), quality),
-        )
+                start, cutoff = cycles[account_id]
+                # Cumulative samples do not say on which side of the boundary these bytes occurred.
+                # Keep them in the lifetime total, but establish a baseline before enforcing the new allowance.
+                # A counter that first appears after the node reported in this period (a reboot or a
+                # counter reset) started after the boundary and is billed in full.
+                if cutoff is not None and rid < cutoff and (old["updated"] if old else last_report) < start:
+                    unassigned[account_id] = unassigned.get(account_id, 0) + delta
+            quality = str(item.get("quality", "ok"))[:160]
+            conn.execute(
+                "INSERT OR REPLACE INTO traffic_epochs VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (*ident, *(str(v) for v in values), now, quality),
+            )
         acknowledgments.append(
             {
                 "rule_id": item["rule_id"],
@@ -280,7 +310,7 @@ def accept_traffic(conn, nid, rows):
                 **dict(zip(keys, map(str, values))),
             }
         )
-    quotas.add_usage(conn, nid, deltas)
+    quotas.add_usage(conn, nid, deltas, unassigned)
     return acknowledgments
 
 
@@ -338,8 +368,19 @@ def manage(conn, node, data):
     if action in ("prepare", "commit", "failed"):
         node_addresses.receive_network(conn, node["id"], data)
     if action == "asset":
-        path, _ = artifact(data.get("name"))
-        return path.read_bytes()
+        return artifact_path(data.get("name")).read_bytes()
+    if action == "asset-range":
+        offset = data.get("offset", "")
+        if not re.fullmatch("[0-9]{1,9}", offset):
+            raise errors.UserError("无效组件下载位置")
+        path = artifact_path(data.get("name"))
+        with path.open("rb") as source:
+            size = source.seek(0, 2)
+            if int(offset) > size:
+                raise errors.UserError("组件下载位置超出文件大小")
+            source.seek(int(offset))
+            return f"size={size}\n".encode() + source.read(256 * 1024)
+    asset_ranges = "asset_ranges=1\n" if data.get("asset_ranges") == "1" else ""
     if action == "info":
         extra = ""
         if node["desired_mode"] == "passive" and node["installed_agent"] == "passive":
@@ -354,7 +395,7 @@ def manage(conn, node, data):
         name = f"ictl-wake-linux-{arch}"
         _, digest = artifact(name)
         _, script_digest = artifact("wake.sh")
-        return f"proto=2\nwake_artifact={name}\nwake_sha256={digest}\nwake_script_sha256={script_digest}\n"
+        return f"proto=2\nwake_artifact={name}\nwake_sha256={digest}\nwake_script_sha256={script_digest}\n{asset_ranges}"
     if action == "prepare":
         target = data.get("target")
         if target not in ("active", "passive") or target != node["desired_mode"]:
@@ -374,7 +415,7 @@ def manage(conn, node, data):
             (node["id"], op, target, result["generation"], result["hash"], config, now),
         )
         version = settings.COMPONENTS[target + "_agent"]
-        return f"proto=2\nop={op}\nmode={target}\ngeneration={result['generation']}\nv={result['hash']}\nartifact={name}\nsha256={digest}\nmanager_sha256={manager_digest}\npassive_sha256={passive_digest}\nversion={version}\nconfig_b64={base64.b64encode(config.encode()).decode()}\n"
+        return f"proto=2\nop={op}\nmode={target}\ngeneration={result['generation']}\nv={result['hash']}\nartifact={name}\nsha256={digest}\nmanager_sha256={manager_digest}\npassive_sha256={passive_digest}\nversion={version}\nconfig_b64={base64.b64encode(config.encode()).decode()}\n{asset_ranges}"
     record = conn.execute(
         "SELECT * FROM agent_switches WHERE node_id=? AND op=?", (node["id"], data.get("op", ""))
     ).fetchone()

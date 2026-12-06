@@ -7,7 +7,7 @@ import type { Account } from '$lib/types';
 
 export const DISABLE_PROMPT = {
   title: '停用子账户？',
-  body: '该账户会立即退出登录，订阅和转发随即暂停。链路、入口端口和订阅链接都会保留，重新启用后自动恢复。',
+  body: '登录和订阅立即暂停，转发规则由节点同步撤回。链路、入口端口和订阅链接都会保留，重新启用后自动恢复。',
   confirmLabel: '停用账户',
   danger: true,
 };
@@ -51,7 +51,7 @@ export class AccountActions {
     this.run(async () => {
       if (!enabled && !(await confirm(DISABLE_PROMPT))) return false;
       await patch(`accounts/${account.id}`, { enabled, revision: account.revision });
-      if (!enabled) toast.ok('子账户已停用，转发已暂停');
+      if (!enabled) toast.ok('子账户已停用，转发规则等待节点撤回');
       else if (account.expired) toasts.push('子账户已启用，但已到期：延长到期时间后才会恢复登录、订阅和转发。', 'info', 6000);
       else toast.ok('子账户已启用，转发和订阅将自动恢复');
       await this.refresh();
@@ -64,7 +64,7 @@ export class AccountActions {
         title: `删除子账户「${account.username}」？`,
         confirmLabel: '删除子账户',
         danger: true,
-        body: '删除无法撤销：登录、订阅和转发立即停止，节点确认清除该账户的转发规则后，其链路、目标、配置、订阅和账户将永久删除。如只想暂时停止使用，请改为停用。',
+        body: '登录和订阅立即停止。节点确认撤回转发规则后，账户及其业务数据将永久删除。',
       });
       if (!ok) return false;
       await del(`accounts/${account.id}`, { revision: account.revision });

@@ -30,6 +30,8 @@ DEADLINE = 15  # seconds for the whole diagnosis
 RESEND = (0, 3, 6)  # wake-up packets until the passive node answers
 PASSIVE_SINCE = "0.7.0-rc.4"
 MAX_RTT = 4000
+# Allowed disagreement between neighbouring measurements: 1 ms or 5% of the whole path.
+SLACK_MS, SLACK_SHARE = 1.0, 0.05
 
 # Passive diagnoses in flight, keyed by wake token. The sync handler runs in a
 # worker thread and answers them; the event loop awaits their futures.
@@ -219,18 +221,23 @@ def summarize(planned):
         return dict(rtt=None, error=f"{node['name']} 测量失败：{node['error']}")
 
     segments = []
+    total_rtt = nodes[0]["rtt"]
     for i, node in enumerate(nodes):
         after = nodes[i + 1] if i + 1 < len(nodes) else None
         if node["rtt"] is None:
             segments.append(failed(node))
-        elif after is None:
-            segments.append(dict(rtt=node["rtt"], error=""))
-        elif after["rtt"] is None:
+        elif after is not None and after["rtt"] is None:
             segments.append(failed(after))
         else:
-            # Separate measurements jitter; a relay never makes the rest of the path faster.
-            segments.append(dict(rtt=round(max(0.0, node["rtt"] - after["rtt"]), 3), error=""))
-    total = dict(rtt=nodes[0]["rtt"], error="") if nodes[0]["rtt"] is not None else failed(nodes[0])
+            # Separate medians jitter: a small inconsistency is clamped, a larger one cannot be split.
+            rtt = node["rtt"] - (after["rtt"] if after else 0)
+            limit = total_rtt if total_rtt is not None else node["rtt"]
+            slack = max(SLACK_MS, SLACK_SHARE * limit)
+            if -slack <= rtt <= limit + slack:
+                segments.append(dict(rtt=round(min(max(rtt, 0.0), limit), 3), error=""))
+            else:
+                segments.append(dict(rtt=None, error="测量结果波动，无法估算此段延迟"))
+    total = dict(rtt=total_rtt, error="") if total_rtt is not None else failed(nodes[0])
     return dict(configuration=planned["configuration"], name=planned["name"], at=int(time.time()),
                 nodes=nodes, target=planned["target"], segments=segments, total=total)
 

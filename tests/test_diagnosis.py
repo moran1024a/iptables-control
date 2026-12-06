@@ -189,12 +189,29 @@ class DiagnosisTests(Fixture, unittest.IsolatedAsyncioTestCase):
             diagnosis.plan(self.db, self.ident, 999999)
         self.assertEqual(caught.exception.field, 'configuration')
 
-    def test_jitter_never_produces_a_negative_segment(self):
-        result = diagnosis.summarize(dict(configuration=1, name='c', target=dict(name='t'), hops=[
-            dict(node_id=1, name='a', mode='active', samples=[20.0], error=''),
-            dict(node_id=2, name='b', mode='active', samples=[20.4], error=''),
+    def test_small_jitter_is_clamped_and_larger_disagreement_is_not_estimated(self):
+        def segments(*rtts):
+            return diagnosis.summarize(dict(configuration=1, name='c', target=dict(name='t'), hops=[
+                dict(node_id=i, name=f'n{i}', mode='active', samples=[rtt], error='')
+                for i, rtt in enumerate(rtts)
+            ]))
+        # Co-located nodes: within 1 ms the segment reads 0 and the rest is capped at the total.
+        close = segments(20.0, 20.4)
+        self.assertEqual(close['segments'], [dict(rtt=0.0, error=''), dict(rtt=20.0, error='')])
+        self.assertEqual(close['total'], dict(rtt=20.0, error=''))
+        # On a long path the allowance grows to 5% of the total.
+        self.assertEqual([s['rtt'] for s in segments(200.0, 208.0)['segments']], [0.0, 200.0])
+        far = segments(20.0, 30.0)
+        self.assertEqual([s['rtt'] for s in far['segments']], [None, None])
+        self.assertIn('无法估算', far['segments'][0]['error'])
+        self.assertEqual(far['total'], dict(rtt=20.0, error=''))
+        # Without the entry's total, a later node bounds its own segments.
+        lost = diagnosis.summarize(dict(configuration=1, name='c', target=dict(name='t'), hops=[
+            dict(node_id=1, name='a', mode='passive', samples=[], error='唤醒未响应'),
+            dict(node_id=2, name='b', mode='active', samples=[30.0], error=''),
+            dict(node_id=3, name='c', mode='active', samples=[30.8], error=''),
         ]))
-        self.assertEqual([s['rtt'] for s in result['segments']], [0.0, 20.4])
+        self.assertEqual([s['rtt'] for s in lost['segments']], [None, 0.0, 30.8])
 
     def test_older_passive_agent_still_receives_configuration(self):
         nid = self.node()

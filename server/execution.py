@@ -126,6 +126,7 @@ def ready(c, nid, now, *, shared=False):
 
 
 def put_rule(c, ident, r, phase):
+    c.execute("DELETE FROM retired_traffic_rules WHERE rule_id=?", (r["id"],))
     c.execute(
         "INSERT INTO rules VALUES (?,?,?,?,?,?,?,?)",
         (
@@ -141,9 +142,15 @@ def put_rule(c, ident, r, phase):
     )
 
 
+def remove_rule(c, rule):
+    c.execute("INSERT OR IGNORE INTO retired_traffic_rules(rule_id,node_id) VALUES (?,?)",
+              (rule["id"], rule["node_id"]))
+    c.execute("DELETE FROM rules WHERE id=?", (rule["id"],))
+
+
 def retire(c, ident, rules):
     for r in rules:
-        c.execute("DELETE FROM rules WHERE id=?", (r["id"],))
+        remove_rule(c, r)
         # A reused ingress port still belongs to the replacement rule.
         if c.execute(
             "SELECT 1 FROM rules WHERE node_id=? AND port=?", (r["node_id"], r["port"])
@@ -465,7 +472,7 @@ def sync_timed_out(c, nodes, started, now):
 def start_rollback(c, ident, job, now):
     # Keep both downstream paths until the old ingress is confirmed again.
     for r in job["new"][:1]:
-        c.execute("DELETE FROM rules WHERE id=?", (r["id"],))
+        remove_rule(c, r)
     for r in job["old"][:1]:
         if not c.execute("SELECT 1 FROM rules WHERE id=?", (r["id"],)).fetchone():
             put_rule(c, ident, r, "live")
@@ -524,7 +531,7 @@ def progress(c, config, row, now):
         entry = job["new"][0]
         for old in job["old"]:
             if (old["node_id"], old["port"]) == (entry["node_id"], entry["port"]):
-                c.execute("DELETE FROM rules WHERE id=?", (old["id"],))
+                remove_rule(c, old)
         put_rule(c, ident, entry, "stage")
         job["wait"] = [entry["node_id"]]
         c.execute(

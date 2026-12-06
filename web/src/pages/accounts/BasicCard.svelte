@@ -18,7 +18,7 @@
     /** Another section is saving; one save at a time. */
     locked: boolean;
     /** Sends the body with the latest revision; resolves with that revision. */
-    commit: (body: AccountSave) => Promise<number>;
+    commit: (body: AccountSave, draftRevision?: number) => Promise<number>;
     reload: () => Promise<void>;
     dirty?: boolean;
   };
@@ -65,7 +65,8 @@
       conflict = true;
       return;
     }
-    if (!(await form.run(async () => (saved = await commit(basicBody(draft, base)))))) return;
+    // Passwords are absent from the list, so a newer revision cannot safely rebase a password draft.
+    if (!(await form.run(async () => (saved = await commit(basicBody(draft, base), draft.password ? base.revision : undefined))))) return;
     toast.ok('子账户已更新');
   }
 </script>

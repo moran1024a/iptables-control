@@ -2,7 +2,7 @@
 # ictl installation manager: identity survives component replacement.
 set -uo pipefail
 umask 077
-VERSION="0.7.0-rc.1"
+VERSION="0.7.0-rc.5"
 PKG=/usr/local/lib/ictl
 LIB=/var/lib/ictl
 CONF=/etc/ictl/agent.conf
@@ -99,7 +99,7 @@ network_inventory() {
 }
 rpc() {
   local action="$1" code
-  code="$({ printf 't=%s\nmanage=%s\nop=%s\ntarget=%s\narch=%s\nagent=%s\n%s\n' \
+  code="$({ printf 't=%s\nmanage=%s\nop=%s\ntarget=%s\narch=%s\nagent=%s\nasset_ranges=1\n%s\n' \
     "$(date +%s)" "$action" "$OP" "$TARGET" "$ARCH" "$NEW_VERSION" "${2:-}"
     case "$action" in prepare|commit|failed) network_inventory ;; esac
   } | control_request "$WORK/response" 120)"
@@ -111,9 +111,56 @@ fetch_component() {
   local name="$1" sha="$2" output="$3" code
   [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { die '组件校验和缺失'; return 1; }
   if [ -f "$output" ] && [ "$(sha256_hex < "$output")" = "$sha" ]; then return 0; fi
+  if [ "$(field asset_ranges)" = 1 ]; then
+    fetch_component_ranges "$name" "$sha" "$output"
+    return $?
+  fi
   code="$(printf 't=%s\nmanage=asset\nname=%s\n' "$(date +%s)" "$name" | control_request "$output.download" 120)"
   [ "$code" = 200 ] && [ "$(sha256_hex < "$output.download")" = "$sha" ] || { rm -f "$output.download"; die "组件下载或校验失败：$name"; return 1; }
   chmod 755 "$output.download" && mv "$output.download" "$output"
+}
+fetch_component_ranges() {
+  local name="$1" sha="$2" output="$3" part="$3.partial" chunk="$3.chunk" marker="$3.partial.sha256"
+  local offset size=-1 total length header attempt code
+  if [ ! -f "$marker" ] || [ "$(cat "$marker")" != "$sha" ] || [ ! -f "$part" ]; then
+    : > "$part" && printf '%s\n' "$sha" > "$marker" || return 1
+  fi
+  offset="$(wc -c < "$part")" || return 1
+  while [ "$offset" -ne "$size" ]; do
+    code=''
+    for attempt in 1 2 3; do
+      code="$(printf 't=%s\nmanage=asset-range\nname=%s\noffset=%s\n' "$(date +%s)" "$name" "$offset" |
+        control_request "$chunk" 60)"
+      [ "$code" != 200 ] || break
+    done
+    if [ "$code" != 200 ]; then
+      rm -f -- "$chunk"
+      die "组件下载失败：$name（已保存 $offset 字节，下次继续）"
+      return 1
+    fi
+    IFS= read -r header < "$chunk" || header=''
+    total="${header#size=}"
+    length=$(($(wc -c < "$chunk") - ${#header} - 1))
+    if [[ "$header" != size=* || ! "$total" =~ ^[1-9][0-9]{0,8}$ ]] ||
+        { [ "$size" -ne -1 ] && [ "$total" -ne "$size" ]; } ||
+        [ "$length" -lt 0 ] || [ "$length" -gt 262144 ] ||
+        [ "$offset" -gt "$total" ] || [ "$((offset + length))" -gt "$total" ] ||
+        { [ "$length" -ne 262144 ] && [ "$((offset + length))" -ne "$total" ]; }; then
+      rm -f -- "$part" "$marker" "$chunk"
+      die "组件下载分段无效：$name"
+      return 1
+    fi
+    size="$total"
+    tail -c "+$((${#header} + 2))" "$chunk" >> "$part" || return 1
+    offset=$((offset + length))
+    rm -f -- "$chunk"
+  done
+  if [ "$(sha256_hex < "$part")" != "$sha" ]; then
+    rm -f -- "$part" "$marker"
+    die "组件校验失败：$name"
+    return 1
+  fi
+  chmod 755 "$part" && mv "$part" "$output" && rm -f -- "$marker"
 }
 journal() {
   printf 'OP=%s\nTARGET=%s\nGEN=%s\nHASH=%s\nNEW_VERSION=%s\nPHASE=%s\nFROM=%s\n' \

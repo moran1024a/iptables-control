@@ -90,15 +90,18 @@ def register_rules(c, account_id, rules):
                       [(r["id"], r["node_id"], account_id) for r in rules])
 
 
-def add_usage(c, nid, deltas):
+def add_usage(c, nid, deltas, unassigned):
     for account_id, delta in deltas.items():
-        row = c.execute("SELECT total FROM account_node_traffic WHERE account_id=? AND node_id=?",
+        row = c.execute("SELECT total,baseline FROM account_node_traffic WHERE account_id=? AND node_id=?",
                         (account_id, nid)).fetchone()
         total = (int(row["total"]) if row else 0) + delta
+        baseline = row["baseline"] if row else None
+        if account_id in unassigned:
+            baseline = str(int(baseline or "0") + unassigned[account_id])
         c.execute(
-            "INSERT INTO account_node_traffic(account_id,node_id,total) VALUES (?,?,?) "
-            "ON CONFLICT(account_id,node_id) DO UPDATE SET total=excluded.total",
-            (account_id, nid, str(total)),
+            "INSERT INTO account_node_traffic(account_id,node_id,total,baseline) VALUES (?,?,?,?) "
+            "ON CONFLICT(account_id,node_id) DO UPDATE SET total=excluded.total,baseline=excluded.baseline",
+            (account_id, nid, str(total), baseline),
         )
 
 
@@ -163,13 +166,21 @@ def account_cycle(row):
     return dict(unit=row["cycle_unit"], count=row["cycle_count"], anchor=row["cycle_anchor"]) if row["cycle_unit"] else None
 
 
-def reset_cycles(c, now):
-    """Start a new allowance period once per boundary, however many boundaries were missed."""
-    changed = False
-    for row in c.execute("SELECT * FROM accounts WHERE cycle_unit IS NOT NULL AND expiring=0").fetchall():
+def cycle_baseline(c, row, now):
+    """Advance the allowance if needed, including when traffic beats the scheduler to midnight."""
+    if row["cycle_unit"] and not row["expiring"]:
         start = period(**account_cycle(row), now=now)[0]
         if row["cycle_start"] is None or start > row["cycle_start"]:
+            cutoff = int(c.execute("SELECT v FROM settings WHERE k='next_hop_id'").fetchone()[0])
             c.execute("UPDATE account_node_traffic SET baseline=total WHERE account_id=?", (row["id"],))
-            c.execute("UPDATE accounts SET cycle_start=? WHERE id=?", (start, row["id"]))
-            changed = True
+            c.execute("UPDATE accounts SET cycle_start=?,cycle_rule_cutoff=? WHERE id=?", (start, cutoff, row["id"]))
+            return start, cutoff, True
+    return row["cycle_start"], row["cycle_rule_cutoff"], False
+
+
+def reset_cycles(c, now):
+    changed = False
+    for row in c.execute("SELECT * FROM accounts WHERE cycle_unit IS NOT NULL AND expiring=0").fetchall():
+        _, _, advanced = cycle_baseline(c, row, now)
+        changed = advanced or changed
     return changed

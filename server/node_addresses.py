@@ -405,4 +405,3 @@ def source_route(route):
         if len(fields) == 5 and fields[0] == "v2" and fields[2] != "-"
         else ""
     )
-

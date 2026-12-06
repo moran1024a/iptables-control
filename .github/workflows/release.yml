@@ -28,11 +28,10 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
           if [[ "$v" == *-rc.* ]]; then
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
-            echo "tags=ghcr.io/${{ github.repository_owner }}/ictl-server:$v" >> "$GITHUB_OUTPUT"
           else
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
-            echo "tags=ghcr.io/${{ github.repository_owner }}/ictl-server:$v,ghcr.io/${{ github.repository_owner }}/ictl-server:latest" >> "$GITHUB_OUTPUT"
           fi
+          echo "image=ghcr.io/${{ github.repository_owner }}/ictl-server:$v" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-go@v7
         with:
@@ -88,6 +87,19 @@ jobs:
           sudo unshare -nm python3 tests/kernel_switch.py "$PWD/dist/ictl-active-linux-amd64"
           sudo unshare -nm python3 tests/kernel_quality.py "$PWD/dist/ictl-active-linux-amd64" "$RUNNER_TEMP/ictl-active-test"
 
+      - name: 暂存 Release 附件
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
+            if [ "$draft" = true ]; then
+              gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --draft --latest=false \
+              --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
+
       - uses: docker/setup-qemu-action@v4
         with:
           platforms: arm64
@@ -107,19 +119,31 @@ jobs:
             web-build=${{ runner.temp }}/web-assets
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.version.outputs.tags }}
+          tags: ${{ steps.version.outputs.image }}
           # 标签触发的发布通过 registry 共享缓存，避免每个新标签从头构建。
           cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/ictl-server:buildcache
           cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/ictl-server:buildcache,mode=max,ignore-error=true
 
-      - name: 创建 Release
+      - name: 发布 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          args=(--title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md")
-          if [ "${{ steps.version.outputs.prerelease }}" = true ]; then
-            args+=(--prerelease --latest=false)
-          else
-            args+=(--latest)
+          draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)
+          if [ "$draft" = true ]; then
+            if [ "${{ steps.version.outputs.prerelease }}" = true ]; then
+              gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease --latest=false
+            else
+              gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+            fi
           fi
-          gh release create "$GITHUB_REF_NAME" dist/* "${args[@]}"
+
+      - name: 更新正式版 latest 镜像
+        if: steps.version.outputs.prerelease == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ steps.version.outputs.image }}
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [ "$latest" = "$GITHUB_REF_NAME" ]; then
+            docker buildx imagetools create --tag "${IMAGE%:*}:latest" "$IMAGE"
+          fi

@@ -63,10 +63,13 @@
               <span class="truncate">{item.name}</span>
               {#if item.passive}<span class="shrink-0 text-xs font-normal text-fg-subtle">被动</span>{/if}
             </span>
-          {:else if item.failed}
+          {:else if item.status !== 'ok'}
             <Tooltip text={item.error}>
-              <!-- svelte-ignore a11y_no_noninteractive_tabindex: keyboard users reach the failure reason through the tooltip -->
-              <span tabindex="0" class="tabular inline-flex items-center gap-1 rounded-sm text-xs font-medium text-danger-text">
+              <!-- svelte-ignore a11y_no_noninteractive_tabindex: keyboard users reach the reason through the tooltip -->
+              <span
+                tabindex="0"
+                class="tabular inline-flex items-center gap-1 rounded-sm text-xs {item.status === 'failed' ? 'font-medium text-danger-text' : 'text-fg-subtle'}"
+              >
                 <span class="w-3 border-t border-dashed border-current" aria-hidden="true"></span>{item.label}<span
                   class="w-3 border-t border-dashed border-current"
                   aria-hidden="true"

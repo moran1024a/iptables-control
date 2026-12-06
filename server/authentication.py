@@ -191,7 +191,8 @@ def api_account(self, conn, body, session):
                 raise errors.UserError("子账户名称由管理员修改", "username")
             if not password:
                 raise errors.UserError("请输入新密码", "password")
-            conn.execute("UPDATE accounts SET password_hash=? WHERE id=?", (hashed, session.account_id))
+            conn.execute("UPDATE accounts SET password_hash=?,revision=revision+1 WHERE id=?",
+                         (hashed, session.account_id))
         conn.execute("DELETE FROM sessions WHERE account_id IS ? AND token_hash!=?",
                      (session.account_id, session.token_hash))
     self.send_json(200, {"username": username})
