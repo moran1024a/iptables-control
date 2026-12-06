@@ -7,7 +7,7 @@
   let { value = $bindable(), error }: { value: string; error?: string } = $props();
 </script>
 
-<Field label="到期时间" hint="使用本地时间。留空长期有效；到期后自动清理转发并删除账户及其数据。" {error}>
+<Field label="到期时间" hint="按 UTC+8 时间。留空长期有效；到期后暂停登录、订阅和转发，数据保留，续期后自动恢复。" {error}>
   {#snippet children({ id, invalid })}
     <Input {id} {invalid} type="datetime-local" step="1" bind:value />
     <div class="flex flex-wrap gap-1.5">

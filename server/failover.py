@@ -5,6 +5,7 @@ import json
 import logging
 import time
 
+import accounts
 import configurations
 import database
 import errors
@@ -131,8 +132,12 @@ class Engine:
         if now-self.started < RECOVERY:
             return
         exhausted = quotas.exhausted_nodes(c)
+        paused = accounts.paused(c, now)
         for parent in c.execute("SELECT * FROM topologies WHERE failover_enabled=1 AND deleted=0 AND suspended=0").fetchall():
-            blocked = exhausted.get(database.group_owner(c, parent["group_id"]), ())
+            owner = database.group_owner(c, parent["group_id"])
+            if owner in paused:
+                continue  # Execution withdraws these rules; nothing may move them meanwhile.
+            blocked = exhausted.get(owner, ())
             for config in configurations.members(c, parent["id"]):
                 try:
                     with database.atomic(c):
@@ -169,8 +174,12 @@ class Engine:
         node = nodes.get(v["node_id"])
         result = dict(vertex=vertex, node_id=v["node_id"], revision=parent["revision"],
                       at=now, offline_seconds=offline_timeout(c), paths=[], message="", graph=raw)
+        account_id = database.group_owner(c, parent["group_id"])
+        paused = accounts.paused(c, now).get(account_id)
         if parent["suspended"]:
             result["message"] = "链路已停用"
+        elif paused:
+            result["message"] = paused
         elif parent["deleted"]:
             result["message"] = "链路正在删除"
         elif not node or node["desired_mode"] != "active":
@@ -183,7 +192,6 @@ class Engine:
             result["message"] = "服务端正在观察节点健康状态"
         if result["message"]:
             return result
-        account_id = database.group_owner(c, parent["group_id"])
         graph = topology.validate(c, raw, account_id=account_id)
         exhausted = quotas.exhausted_nodes(c).get(account_id, ())
         result["graph"] = graph
@@ -244,7 +252,7 @@ class Engine:
         return result
 
     def recover(self, c, parent, config, nodes, bad, healthy, now, *, exhausted=()):
-        if config["deleted"] or config["state"] == "quota" or not config["applied"] or not config["desired"]:
+        if config["deleted"] or config["state"] in execution.GATED or not config["applied"] or not config["desired"]:
             return
         status = json.loads(config["failover"])
         if status.get("phase") == "paused":

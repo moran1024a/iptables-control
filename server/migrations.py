@@ -122,10 +122,18 @@ def upgrade_607(conn):
     conn.execute("ALTER TABLE accounts ADD COLUMN expiring INTEGER NOT NULL DEFAULT 0 CHECK(expiring IN (0,1))")
 
 
+def upgrade_608(conn):
+    for column in ("note TEXT NOT NULL DEFAULT ''", "created_at INTEGER", "last_login INTEGER",
+                   "cycle_unit TEXT CHECK(cycle_unit IN ('day','month','quarter','year'))",
+                   "cycle_count INTEGER CHECK(cycle_count BETWEEN 1 AND 999)", "cycle_anchor TEXT", "cycle_start INTEGER"):
+        conn.execute("ALTER TABLE accounts ADD COLUMN " + column)
+
+
 # user_version -> (backup suffix, step to the next version). 603 is 0.6.0.
 UPGRADES = {
     603: (".pre-0.6.4.bak", upgrade_604),
     604: (".pre-0.6.4-rc.2.bak", upgrade_605),
     605: (".pre-0.6.4-rc.3.bak", upgrade_606),
     606: (".pre-607.bak", upgrade_607),
+    607: (".pre-608.bak", upgrade_608),
 }

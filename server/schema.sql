@@ -6,7 +6,14 @@ CREATE TABLE accounts (
   revision INTEGER NOT NULL DEFAULT 1,
   max_configs INTEGER CHECK(max_configs >= 0),
   expires_at INTEGER,
-  expiring INTEGER NOT NULL DEFAULT 0 CHECK(expiring IN (0,1))
+  expiring INTEGER NOT NULL DEFAULT 0 CHECK(expiring IN (0,1)),
+  note TEXT NOT NULL DEFAULT '',
+  created_at INTEGER,
+  last_login INTEGER,
+  cycle_unit TEXT CHECK(cycle_unit IN ('day','month','quarter','year')),
+  cycle_count INTEGER CHECK(cycle_count BETWEEN 1 AND 999),
+  cycle_anchor TEXT,
+  cycle_start INTEGER
 );
 CREATE TABLE item_groups (
   id INTEGER PRIMARY KEY,

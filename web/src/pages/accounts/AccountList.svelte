@@ -30,7 +30,7 @@
   let createOpen = $state(false);
 </script>
 
-<Page title="用户" subtitle="子账户使用你授权的节点自建链路和订阅，可设置到期时间、配置数量和流量额度。">
+<Page title="用户" subtitle="子账户使用你授权的节点自建链路和订阅，可设置到期时间、配置数量、流量额度和重置周期。">
   {#snippet meta()}
     {#if accounts.length}
       <span class="tabular text-sm text-fg-subtle">{shown.length !== accounts.length ? `${shown.length} / ${accounts.length}` : accounts.length}</span>

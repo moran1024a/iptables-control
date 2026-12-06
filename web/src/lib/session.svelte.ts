@@ -8,6 +8,9 @@ class Session {
   username = $state('');
   admin = $state(false);
   version = $state('');
+  /** A sub-account's own expiry and next traffic reset; null for the admin or when unset. */
+  expiresAt = $state<number | null>(null);
+  cycleEnd = $state<number | null>(null);
   error = $state('');
   private changes = typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined'
     ? new BroadcastChannel('ictl-session:' + window.location.pathname)
@@ -26,6 +29,8 @@ class Session {
       this.username = me.username;
       this.admin = me.admin;
       this.version = me.version;
+      this.expiresAt = me.expires_at ?? null;
+      this.cycleEnd = me.cycle_end ?? null;
       this.status = me.must_change ? 'must-change' : 'ready';
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) this.status = 'anonymous';
@@ -34,6 +39,13 @@ class Session {
         this.status = 'offline';
       }
     }
+  }
+
+  /** Re-read the sub-account's term; pages that show it poll this with their quotas. */
+  async refreshTerm(signal?: AbortSignal) {
+    const me = await get<Me>('me', { quiet: true, signal });
+    this.expiresAt = me.expires_at ?? null;
+    this.cycleEnd = me.cycle_end ?? null;
   }
 
   async login(username: string, password: string) {

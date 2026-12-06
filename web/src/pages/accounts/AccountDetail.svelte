@@ -5,7 +5,7 @@
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import UserX from '@lucide/svelte/icons/user-x';
   import { patch } from '$lib/api';
-  import { dateTime, gigabytes } from '$lib/format';
+  import { gigabytes, utc8DateTime } from '$lib/format';
   import type { Poll } from '$lib/poll.svelte';
   import { href, router } from '$lib/router.svelte';
   import type { AccountSave, AccountsList } from '$lib/types';
@@ -18,6 +18,7 @@
   import { canLogin, expiry, STATUS, status, usedTotal } from './account-logic';
   import type { AccountActions } from './actions.svelte';
   import BasicCard from './BasicCard.svelte';
+  import CycleCard from './CycleCard.svelte';
   import NodesCard from './NodesCard.svelte';
 
   let { id, list, manage }: { id: number; list: Poll<AccountsList>; manage: AccountActions } = $props();
@@ -27,9 +28,10 @@
   const nodes = $derived(data?.nodes ?? []);
   const now = $derived(Math.floor(list.loadedAt / 1000));
   const badge = $derived(account ? STATUS[status(account)] : null);
-  const until = $derived(expiry(account?.expires_at ?? null, now));
+  const until = $derived(expiry(account?.expires_at ?? null, now, account?.expired));
 
   let basicDirty = $state(false);
+  let cycleDirty = $state(false);
   let nodesDirty = $state(false);
   let inFlight = $state(false);
   /** Revision the last save was sent with: saves stay locked until the list shows a newer one. */
@@ -55,7 +57,7 @@
 
   async function login() {
     if (!account) return;
-    if (!(await manage.login(account, basicDirty || nodesDirty, () => (leaving = true)))) leaving = false;
+    if (!(await manage.login(account, basicDirty || cycleDirty || nodesDirty, () => (leaving = true)))) leaving = false;
   }
 
   async function remove() {
@@ -66,8 +68,8 @@
 
   $effect(() =>
     router.block(() => {
-      if (leaving || !account || account.expiring) return null;
-      const cards = [basicDirty && '基本信息', nodesDirty && '节点与额度'].filter(Boolean);
+      if (leaving || !account || account.deleting) return null;
+      const cards = [basicDirty && '基本信息', cycleDirty && '流量周期', nodesDirty && '节点与额度'].filter(Boolean);
       return cards.length
         ? { title: '放弃未保存的修改？', body: `「${cards.join('」和「')}」中的修改尚未保存。`, confirmLabel: '放弃修改', cancelLabel: '继续编辑', danger: true }
         : null;
@@ -95,18 +97,26 @@
 {:else}
   <Page
     title={account.username}
-    subtitle="{account.node_ids.length} 个节点 · 配置 {account.config_count}{account.max_configs === null ? '' : ` / ${account.max_configs}`} · 已用 {gigabytes(usedTotal(account))}"
+    subtitle={[
+      account.note,
+      `创建于 ${account.created_at ? utc8DateTime(account.created_at) : '—'}`,
+      account.last_login ? `最近登录 ${utc8DateTime(account.last_login)}` : '从未登录',
+      `${account.node_ids.length} 个节点`,
+      `配置 ${account.config_count}${account.max_configs === null ? '' : ` / ${account.max_configs}`}`,
+      `${account.cycle ? '本期已用' : '已用'} ${gigabytes(usedTotal(account))}`,
+    ].filter(Boolean).join(' · ')}
     back="accounts"
     backLabel="用户"
   >
     {#snippet meta()}
       {#if badge}<Badge tone={badge.tone}>{badge.label}</Badge>{/if}
       <span class="tabular text-xs {until.warn ? 'text-warn-text' : 'text-fg-subtle'}">
-        {until.label}{#if account.expires_at} · {dateTime(account.expires_at)} 到期{/if}
+        {#if account.expired}{utc8DateTime(account.expires_at ?? 0)} 已到期（UTC+8）
+        {:else}{until.label}{#if account.expires_at} · {utc8DateTime(account.expires_at)} 到期（UTC+8）{/if}{/if}
       </span>
     {/snippet}
     {#snippet actions()}
-      {#if !account.expiring}
+      {#if !account.deleting}
         {#if canLogin(account)}
           <Button onclick={login} disabled={manage.busy}><LogIn />以此账户登录</Button>
         {/if}
@@ -122,16 +132,22 @@
     {#if list.error}
       <Alert tone="warn">刷新失败：{list.error}。显示的是上一次的数据。</Alert>
     {/if}
-    {#if account.expiring}
-      <Alert tone="warn" title="正在清理此子账户">
-        登录和订阅已失效。{account.cleanup_nodes ? `还有 ${account.cleanup_nodes} 个节点需要确认清除该账户的转发规则，` : '等待清理完成，'}之后其链路、目标、配置和账户将永久删除。
+    {#if account.deleting}
+      <Alert tone="warn" title="正在删除此子账户">
+        登录、订阅和转发已停止。{account.cleanup_nodes ? `还有 ${account.cleanup_nodes} 个节点需要确认清除该账户的转发规则，` : '等待清理完成，'}之后其链路、目标、配置、订阅和账户将永久删除。
       </Alert>
     {:else}
       {#if !account.enabled}
-        <Alert tone="info">此账户已停用，无法登录，链路已暂停。重新启用后，链路需由该账户重新保存，订阅需重新启用。</Alert>
+        <Alert tone="info">此账户已停用：无法登录，订阅和转发已暂停。链路、入口端口和订阅链接都保留，重新启用后自动恢复。</Alert>
+      {/if}
+      {#if account.expired}
+        <Alert tone="warn">此账户已到期：无法登录，订阅和转发已暂停，数据保留。在「基本信息」中延长或清除到期时间后自动恢复。</Alert>
       {/if}
       <div class="grid items-start gap-4 lg:grid-cols-2">
-        <BasicCard {account} locked={saving || manage.busy} {commit} reload={list.refresh} bind:dirty={basicDirty} />
+        <div class="flex min-w-0 flex-col gap-4">
+          <BasicCard {account} locked={saving || manage.busy} {commit} reload={list.refresh} bind:dirty={basicDirty} />
+          <CycleCard {account} locked={saving || manage.busy} {commit} reload={list.refresh} bind:dirty={cycleDirty} />
+        </div>
         <NodesCard {account} {nodes} locked={saving || manage.busy} {commit} reload={list.refresh} bind:dirty={nodesDirty} />
       </div>
     {/if}

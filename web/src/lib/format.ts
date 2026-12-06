@@ -15,6 +15,40 @@ export function dateTime(ts: number | null | undefined): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${clock(ts)}`;
 }
 
+/** Sub-account dates follow a fixed UTC+8 calendar, whatever the browser's time zone. */
+export const UTC8 = 8 * 3600;
+
+function utc8Parts(ts: number): [string, string] {
+  const d = new Date((Math.floor(ts) + UTC8) * 1000);
+  return [
+    `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`,
+    `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`,
+  ];
+}
+
+/** "YYYY-MM-DD" in UTC+8. */
+export const utc8Date = (ts: number) => utc8Parts(ts)[0];
+
+/** "YYYY-MM-DD HH:MM" in UTC+8. */
+export function utc8DateTime(ts: number): string {
+  const [day, time] = utc8Parts(ts);
+  return `${day} ${time.slice(0, 5)}`;
+}
+
+/** Value for a datetime-local input showing UTC+8, "" when unset. */
+export const utc8Input = (ts: number | null) => (ts === null ? '' : utc8Parts(ts).join('T'));
+
+/** Epoch seconds from a UTC+8 "YYYY-MM-DD" or "YYYY-MM-DDTHH:MM[:SS]" value; null when it is not a real date. */
+export function parseUtc8(value: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(value);
+  if (!m) return null;
+  const [y, mo, d, h, mi, s] = m.slice(1).map((part) => Number(part ?? 0));
+  const date = new Date(0);
+  date.setUTCFullYear(y, mo - 1, d);
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d || h > 23 || mi > 59 || s > 59) return null;
+  return date.getTime() / 1000 + h * 3600 + mi * 60 + s - UTC8;
+}
+
 /** Relative time against the server clock, so a skewed browser clock does not matter. */
 export function ago(ts: number | null | undefined, now: number, never = '从未上报'): string {
   if (!ts) return never;

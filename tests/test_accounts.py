@@ -1,3 +1,4 @@
+import datetime
 import ipaddress
 import json
 import time
@@ -5,17 +6,60 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from test_server import Fixture, strip_account_schema, strip_quota_schema, strip_expiry_schema
+from test_server import Fixture, strip_account_schema, strip_quota_schema, strip_expiry_schema, strip_cycle_schema
 import agent_v3
 import api
 import authentication
 import configurations
 import database
+import errors
+import execution
 import failover
 import forwarding
 import migrations
 import quotas
 import settings
+
+
+def ts(*day):
+    return int(datetime.datetime(*day, tzinfo=quotas.TZ).timestamp())
+
+
+class CycleTests(unittest.TestCase):
+    def starts(self, unit, anchor, ks, count=1):
+        return [quotas.period_start(unit, count, anchor, k) for k in ks]
+
+    def test_month_based_periods_clamp_from_the_anchor(self):
+        self.assertEqual(self.starts("month", "2027-01-31", (1, 2, 3)), [ts(2027, 2, 28), ts(2027, 3, 31), ts(2027, 4, 30)])
+        self.assertEqual(self.starts("quarter", "2026-11-30", (1, 2)), [ts(2027, 2, 28), ts(2027, 5, 30)])
+        self.assertEqual(self.starts("year", "2028-02-29", (1, 4)), [ts(2029, 2, 28), ts(2032, 2, 29)])
+        self.assertEqual(self.starts("month", "2027-01-31", (-1, 1), count=2), [ts(2026, 11, 30), ts(2027, 3, 31)])
+        self.assertEqual(self.starts("day", "2027-01-31", (-1, 3), count=10), [ts(2027, 1, 21), ts(2027, 3, 2)])
+        self.assertEqual(quotas.period("year", 1, "2028-02-29", ts(2029, 3, 1)), (ts(2029, 2, 28), ts(2030, 2, 28)))
+        self.assertEqual(quotas.period("month", 1, "2027-01-31", ts(2027, 3, 15)), (ts(2027, 2, 28), ts(2027, 3, 31)))
+
+    def test_current_period_at_boundaries_and_with_a_future_anchor(self):
+        boundary = ts(2027, 2, 28)
+        self.assertEqual(boundary % 86400, 16 * 3600)  # 00:00 UTC+8
+        self.assertEqual(quotas.period("month", 1, "2027-01-31", boundary), (boundary, ts(2027, 3, 31)))
+        self.assertEqual(quotas.period("month", 1, "2027-01-31", boundary - 1), (ts(2027, 1, 31), boundary))
+        self.assertEqual(quotas.period("day", 10, "2027-01-01", ts(2027, 1, 25)), (ts(2027, 1, 21), ts(2027, 1, 31)))
+        self.assertEqual(quotas.period("day", 7, "2027-01-10", ts(2027, 1, 1) + 43200), (ts(2026, 12, 27), ts(2027, 1, 3)))
+        self.assertEqual(quotas.period("month", 1, "2030-01-15", ts(2027, 3, 20)), (ts(2027, 3, 15), ts(2027, 4, 15)))
+        self.assertEqual(quotas.period("quarter", 1, "2030-05-31", ts(2027, 3, 1)), (ts(2027, 2, 28), ts(2027, 5, 31)))
+        self.assertEqual(quotas.period("year", 2, "2031-02-28", ts(2027, 2, 28) - 1), (ts(2025, 2, 28), ts(2027, 2, 28)))
+
+    def test_cycle_validation(self):
+        good = dict(unit="quarter", count=2, anchor="2027-01-31")
+        self.assertEqual(quotas.cycle(dict(good)), good)
+        self.assertIsNone(quotas.cycle(None))
+        for bad in ("month", [], dict(good, unit="week"), dict(good, count=0), dict(good, count=1000),
+                    dict(good, count=True), dict(good, count="2"), dict(good, anchor="2027-02-30"),
+                    dict(good, anchor="20270131"), dict(good, anchor="２０２７-０１-３１"), dict(good, anchor="1999-12-31"),
+                    dict(good, anchor=None), dict(unit="day", count=1)):
+            with self.subTest(bad=bad), self.assertRaises(errors.UserError) as caught:
+                quotas.cycle(bad)
+            self.assertEqual(caught.exception.field, "cycle")
 
 
 class AccountTests(Fixture, unittest.TestCase):
@@ -105,7 +149,7 @@ class AccountTests(Fixture, unittest.TestCase):
         self.call_api("DELETE", route, user, dict(revision=1), expect=403)
         self.account(aid, enabled=False)
         self.call_api("DELETE", route, self.admin, dict(revision=1), expect=409)
-        self.assertFalse(self.call_api("GET", "accounts", self.admin)["accounts"][0]["expiring"])
+        self.assertFalse(self.call_api("GET", "accounts", self.admin)["accounts"][0]["deleting"])
         self.call_api("DELETE", route, self.admin, dict(revision=2))
         self.tick()
         self.assertEqual(self.call_api("GET", "accounts", self.admin)["accounts"], [])
@@ -358,13 +402,13 @@ class AccountTests(Fixture, unittest.TestCase):
     def test_new_path_quota_restores_live_ingress_during_commit(self):
         self.check_switch_quota("commit")
 
-    def test_expiry_denies_access_then_waits_for_cleanup_across_restart(self):
-        self.check_cleanup_across_restart(manual=False)
+    def test_deleting_paused_account_waits_for_cleanup_across_restart(self):
+        self.check_cleanup_across_restart(paused=True)
 
     def test_manual_deletion_revokes_access_then_waits_for_cleanup_across_restart(self):
-        self.check_cleanup_across_restart(manual=True)
+        self.check_cleanup_across_restart(paused=False)
 
-    def check_cleanup_across_restart(self, manual):
+    def check_cleanup_across_restart(self, paused):
         shared, passive = self.node("shared"), self.node("passive")
         self.ready(shared)
         self.ready(passive, mode="passive")
@@ -383,25 +427,26 @@ class AccountTests(Fixture, unittest.TestCase):
         rules = admin_rules()
         self.assertTrue(rules)
         self.assertEqual(self.request("GET", url)[0], 200)
-        if manual:
-            self.call_api("DELETE", f"accounts/{aid}", self.admin, dict(revision=1))
-            self.call_api("DELETE", f"accounts/{aid}", self.admin, dict(revision=1))
-        else:
+        revision = 1
+        if paused:
             self.account(aid, expires_at=int(time.time()) + 3600)
-            with self.db:
-                self.db.execute("UPDATE accounts SET expires_at=unixepoch() WHERE id=?", (aid,))
+            self.tick(int(time.time()) + 3600)
+            config = configurations.members(self.db, tid)[0]
+            self.assertEqual((config["state"], config["error"]), ("paused", "账户已到期"))
+            self.assertFalse(self.db.execute("SELECT 1 FROM rules WHERE configuration_id=?", (config["id"],)).fetchone())
+            revision = 2
+        self.call_api("DELETE", f"accounts/{aid}", self.admin, dict(revision=revision))
+        self.call_api("DELETE", f"accounts/{aid}", self.admin, dict(revision=revision))
         self.call_api("GET", "me", user, expect=401)
         self.call_api("POST", "login", None, dict(username="member", password="temporary-password"), expect=401)
         self.assertEqual(self.request("GET", url)[0], 404)
-        self.call_api("PATCH", f"accounts/{aid}", self.admin, dict(revision=2, expires_at=None), expect=409)
-        if not manual:
-            self.assertTrue(self.tick())
+        self.call_api("PATCH", f"accounts/{aid}", self.admin, dict(revision=revision + 1, expires_at=None), expect=409)
         self.assertEqual(database.allowed_nodes(self.db, aid), set())
         self.assertEqual(admin_rules(), rules)
         self.ack(shared)
         self.tick()
         row = self.call_api("GET", "accounts", self.admin)["accounts"][0]
-        self.assertEqual((row["expiring"], row["enabled"], row["cleanup_nodes"]), (True, False, 1))
+        self.assertEqual((row["deleting"], row["enabled"], row["cleanup_nodes"]), (True, False, 1))
         self.db.close()
         self.db = migrations.init_db()
         self.tick()
@@ -443,7 +488,7 @@ class AccountTests(Fixture, unittest.TestCase):
         self.assertEqual(self.call_api("GET", "me", member)["username"], "member")
         self.account(aid, enabled=False, expires_at=now+300)
         self.tick(now+300)
-        self.assertEqual(self.call_api("GET", "accounts", self.admin)["accounts"], [])
+        self.assertEqual((current()["id"], current()["deleting"]), (aid, False))
 
     def test_migrate_604_preserves_sessions_and_counts_only_new_deltas(self):
         node = self.node()
@@ -554,7 +599,7 @@ class AccountTests(Fixture, unittest.TestCase):
         self.settle()
         self.assertEqual(configurations.members(self.db, tid)[0]["id"], conf)
 
-    def test_public_subscription_link_revokes_on_disable(self):
+    def test_public_subscription_link_pauses_while_disabled_or_expired(self):
         aid, token = self.create("team", [])
         ext = self.call_api("POST", "external-configs", token, dict(uri="trojan://secret@example.com:443#team"))["id"]
         self.call_api("POST", "subscriptions", token, dict(name="team", external_configuration_ids=[ext]))
@@ -564,7 +609,14 @@ class AccountTests(Fixture, unittest.TestCase):
         self.call_api("GET", "configs", token, expect=401)
         self.assertEqual(self.request("GET", sub["path"])[0], 404)
         self.account(aid, enabled=True)
+        self.assertEqual(self.request("GET", sub["path"])[0], 200)
+        with self.db:
+            self.db.execute("UPDATE accounts SET expires_at=unixepoch() WHERE id=?", (aid,))
         self.assertEqual(self.request("GET", sub["path"])[0], 404)
+        self.account(aid, expires_at=None)
+        self.assertEqual(self.request("GET", sub["path"])[0], 200)
+        token = self.login("team", "temporary-password")
+        self.assertEqual(self.call_api("GET", "subscriptions", token)["subscriptions"][0]["path"], sub["path"])
 
     def test_revocation_keeps_rollback_port_until_agent_acknowledges(self):
         nid = self.node("passive")
@@ -634,3 +686,316 @@ class AccountTests(Fixture, unittest.TestCase):
         self.assertEqual(self.call("api_topologies")["topologies"][0]["id"], tid)
         self.assertEqual(self.call("api_subscriptions")["subscriptions"][0]["id"], sub)
         self.call_api("GET", "me", self.admin, expect=401)
+
+    def current(self, ident):
+        return next(a for a in self.call_api("GET", "accounts", self.admin)["accounts"] if a["id"] == ident)
+
+    def member_link(self, name="member", limit=None):
+        nid = self.node()
+        self.ready(nid)
+        aid, user = self.create(name, [nid])
+        if limit is not None:
+            self.account(aid, node_limits=[dict(node_id=nid, limit_gb=limit)])
+        target = self.call_api("POST", "targets", user, dict(name="target", host="1.1.1.1", port=443))["id"]
+        tid = self.call_api("POST", "topologies", user, dict(name="link", graph=self.graph([nid], target)))["id"]
+        self.settle()
+        rule = dict(self.db.execute("SELECT * FROM rules").fetchone())
+        return nid, aid, user, tid, rule
+
+    def config(self, tid):
+        return configurations.members(self.db, tid)[0]
+
+    def entry_rule(self, tid):
+        return dict(self.db.execute("SELECT * FROM rules WHERE configuration_id=?", (self.config(tid)["id"],)).fetchone())
+
+    def test_cycle_resets_usage_once_per_boundary_without_revision_change(self):
+        nid, aid, user, tid, rule = self.member_link(limit=1)
+        self.report(nid, rule["id"], 1)
+        self.report(nid, rule["id"], 501)
+        used = quotas.node_view(self.db, aid)[nid]["used"]
+        self.assertNotEqual(used, "0")
+        today = datetime.datetime.now(quotas.TZ).date().isoformat()
+        cycle = dict(unit="day", count=1, anchor=today)
+        self.account(aid, cycle=cycle)
+        start, end = quotas.period("day", 1, today, int(time.time()))
+        row = self.current(aid)
+        self.assertEqual((row["cycle"], row["cycle_start"], row["cycle_end"]), (cycle, start, end))
+        self.assertEqual(self.db.execute("SELECT cycle_start FROM accounts").fetchone()[0], start)
+        self.assertEqual(quotas.node_view(self.db, aid)[nid]["used"], used)
+        revision = row["revision"]
+        def state():
+            return (quotas.node_view(self.db, aid)[nid]["used"],
+                    *self.db.execute("SELECT cycle_start,revision FROM accounts").fetchone())
+        self.tick(end - 1)
+        self.assertEqual(state(), (used, start, revision))
+        self.tick(end)
+        self.assertEqual(state(), ("0", end, revision))
+        self.report(nid, rule["id"], 601)
+        self.tick(end + 5)
+        self.assertEqual(state(), ("100", end, revision))
+        # A server that was down across several boundaries resets once, to the latest one.
+        later = end + 3 * 86400
+        self.tick(later + 10)
+        self.assertEqual(state(), ("0", later, revision))
+        self.report(nid, rule["id"], 701)
+        self.tick(later + 20)
+        self.assertEqual(state(), ("100", later, revision))
+        # A changed cycle keeps this period's usage and starts counting at its own current boundary.
+        self.account(aid, cycle=dict(unit="month", count=1, anchor="2026-01-15"))
+        start = quotas.period("month", 1, "2026-01-15", int(time.time()))[0]
+        self.tick()
+        self.assertEqual(state()[:2], ("100", start))
+        self.account(aid, cycle=None, note="")
+        self.assertEqual(tuple(self.db.execute(
+            "SELECT cycle_unit,cycle_count,cycle_anchor,cycle_start FROM accounts").fetchone()), (None,) * 4)
+        self.assertEqual((self.current(aid)["cycle"], self.current(aid)["cycle_end"]), (None, None))
+        self.tick(later + 400 * 86400)
+        self.assertEqual(quotas.node_view(self.db, aid)[nid]["used"], "100")
+
+    def test_quota_gated_config_recovers_after_cycle_reset(self):
+        nid, aid, user, tid, rule = self.member_link(limit=1)
+        today = datetime.datetime.now(quotas.TZ).date().isoformat()
+        self.account(aid, cycle=dict(unit="day", count=1, anchor=today))
+        self.report(nid, rule["id"], 1)
+        self.report(nid, rule["id"], quotas.GB + 1)
+        self.tick()
+        self.assertEqual(self.config(tid)["state"], "quota")
+        self.ack(nid)
+        self.tick()
+        self.tick(quotas.period("day", 1, today, int(time.time()))[1])
+        self.assertEqual(quotas.node_view(self.db, aid)[nid]["used"], "0")
+        self.assertNotEqual(self.config(tid)["state"], "quota")
+        self.ready(nid)
+        self.settle()
+        self.assertEqual(self.entry_rule(tid)["port"], rule["port"])
+
+    def test_note_cycle_validation_and_editing_an_expired_account(self):
+        aid, user = self.create("member", [])
+        row = self.current(aid)
+        self.assertLessEqual(abs(row["created_at"] - time.time()), 5)
+        self.assertEqual((row["note"], row["cycle"], row["expired"], row["deleting"]), ("", None, False, False))
+        self.assertNotIn("expiring", row)
+        for value in ("x" * 65, "a\nb", "tab\there", 5, None):
+            error = self.call_api("PATCH", f"accounts/{aid}", self.admin,
+                                  dict(revision=row["revision"], note=value), expect=400)
+            self.assertEqual(error["field"], "note")
+        for value in ("month", dict(unit="week", count=1, anchor="2027-01-01"),
+                      dict(unit="day", count=0, anchor="2027-01-01"), dict(unit="day", count=1, anchor="2027-02-29")):
+            error = self.call_api("PATCH", f"accounts/{aid}", self.admin,
+                                  dict(revision=row["revision"], cycle=value), expect=400)
+            self.assertEqual(error["field"], "cycle")
+        self.account(aid, note="  VIP 客户  ")
+        self.assertEqual(self.current(aid)["note"], "VIP 客户")
+        self.account(aid, note="x" * 64, cycle=dict(unit="year", count=1, anchor="2028-02-29"))
+        self.assertEqual(self.current(aid)["note"], "x" * 64)
+        me = self.call_api("GET", "me", user)
+        self.assertEqual((me["expires_at"], me["cycle_end"]), (None, self.current(aid)["cycle_end"]))
+        self.assertGreater(me["cycle_end"], time.time())
+        self.assertEqual({k: self.call_api("GET", "me", self.admin)[k] for k in ("expires_at", "cycle_end")},
+                         dict(expires_at=None, cycle_end=None))
+        past = int(time.time()) - 10
+        with self.db:
+            self.db.execute("UPDATE accounts SET expires_at=? WHERE id=?", (past, aid))
+        self.assertEqual((self.current(aid)["expired"], self.current(aid)["deleting"]), (True, False))
+        self.call_api("GET", "me", user, expect=401)
+        self.account(aid, note="续费中")
+        self.account(aid, note="续费中", expires_at=past)
+        error = self.call_api("PATCH", f"accounts/{aid}", self.admin,
+                              dict(revision=self.current(aid)["revision"], expires_at=past - 1), expect=400)
+        self.assertEqual(error["field"], "expires_at")
+        renewed = int(time.time()) + 3600
+        self.account(aid, expires_at=renewed)
+        self.assertFalse(self.current(aid)["expired"])
+        # Expiry pauses sessions without revoking them.
+        self.assertEqual(self.call_api("GET", "me", user)["expires_at"], renewed)
+
+    def test_last_login_tracks_only_child_password_login(self):
+        aid = self.call_api("POST", "accounts", self.admin, dict(username="member", password="temporary-password"))["id"]
+        self.assertIsNone(self.current(aid)["last_login"])
+        self.login("admin", settings.DEFAULT_PASS)
+        self.call_api("POST", f"accounts/{aid}/login", self.admin, dict(revision=1))
+        self.admin = self.login("admin", settings.DEFAULT_PASS)
+        self.assertIsNone(self.current(aid)["last_login"])
+        self.assertEqual(self.current(aid)["revision"], 1)
+        self.login("member", "temporary-password")
+        row = self.current(aid)
+        self.assertLessEqual(abs(row["last_login"] - time.time()), 5)
+        self.assertEqual(row["revision"], 1)
+
+    def test_disable_pauses_forwarding_and_keeps_port_subscription_and_links(self):
+        nid, aid, user, tid, rule = self.member_link()
+        ext = self.call_api("POST", "external-configs", user, dict(uri="trojan://secret@example.com:443#team"))["id"]
+        self.call_api("POST", "subscriptions", user, dict(name="team", external_configuration_ids=[ext],
+                                                          configuration_ids=[self.config(tid)["id"]]))
+        path = self.call_api("GET", "subscriptions", user)["subscriptions"][0]["path"]
+        self.assertEqual(self.request("GET", path)[0], 200)
+        self.account(aid, enabled=False)
+        self.call_api("GET", "me", user, expect=401)
+        self.assertFalse(self.db.execute("SELECT 1 FROM sessions WHERE account_id=?", (aid,)).fetchone())
+        self.assertEqual(self.request("GET", path)[0], 404)
+        self.tick()
+        config = self.config(tid)
+        self.assertEqual((config["state"], config["error"]), ("paused", "账户已停用"))
+        self.assertIsNone(config["applied"])
+        self.assertEqual(json.loads(config["desired"])["port"], rule["port"])
+        self.assertFalse(self.db.execute("SELECT 1 FROM rules").fetchone())
+        self.assertFalse(configurations.get_topology(self.db, tid)["suspended"])
+        link = configurations.detail(self.db, tid, aid)
+        self.assertEqual((link["state"], link["error"], link["sync"]["retry"]), ("paused", "账户已停用", False))
+        item = link["configurations"][0]
+        self.assertEqual((item["state"], item["port"], item["connection"], item["pending_path"]),
+                         ("paused", rule["port"], None, []))
+        self.ack(nid)
+        self.tick()
+        self.assertFalse(self.db.execute("SELECT 1 FROM retirements").fetchone())
+        self.assertIn(rule["port"], forwarding.reserved(self.db, nid))
+        target = self.target()
+        graph = self.graph([nid], target)
+        graph["ports"] = {f"v{nid}/t{target}": rule["port"]}
+        with self.assertRaises(errors.UserError):
+            self.save(graph)
+        self.tick()
+        self.assertEqual(self.config(tid)["state"], "paused")
+        self.account(aid, enabled=True)
+        self.settle()
+        replacement = self.entry_rule(tid)
+        self.assertEqual(replacement["port"], rule["port"])
+        self.assertNotEqual(replacement["id"], rule["id"])
+        self.assertEqual(self.request("GET", path)[0], 200)
+        user = self.login("member", "temporary-password")
+        self.assertEqual(self.call_api("GET", "subscriptions", user)["subscriptions"][0]["path"], path)
+        self.assertEqual(self.call_api("GET", f"topologies/{tid}", user)["link"]["state"], "active")
+
+    def test_expiry_pauses_forwarding_until_renewal(self):
+        nid, aid, user, tid, rule = self.member_link()
+        now = int(time.time())
+        self.account(aid, expires_at=now + 100)
+        self.tick(now + 99)
+        self.assertEqual(self.config(tid)["state"], "active")
+        self.tick(now + 100)
+        config = self.config(tid)
+        self.assertEqual((config["state"], config["error"]), ("paused", "账户已到期"))
+        self.assertFalse(self.db.execute("SELECT 1 FROM rules WHERE phase='live'").fetchone())
+        self.assertTrue(self.db.execute("SELECT 1 FROM accounts WHERE id=?", (aid,)).fetchone())
+        self.account(aid, expires_at=None)
+        self.settle()
+        self.assertEqual(self.entry_rule(tid)["port"], rule["port"])
+
+    def test_reenabled_account_with_exhausted_node_stays_in_quota(self):
+        nid, aid, user, tid, rule = self.member_link(limit=1)
+        self.account(aid, enabled=False)
+        self.tick()
+        self.assertEqual(self.config(tid)["state"], "paused")
+        self.report(nid, rule["id"], 1)
+        self.report(nid, rule["id"], quotas.GB + 1)
+        self.ack(nid)
+        self.tick()
+        self.assertEqual(self.config(tid)["state"], "paused")
+        self.account(aid, enabled=True)
+        self.tick()
+        config = self.config(tid)
+        self.assertEqual(config["state"], "quota")
+        self.assertIn("流量额度已用完", config["error"])
+        self.assertFalse(self.db.execute("SELECT 1 FROM rules").fetchone())
+        self.account(aid, node_limits=[dict(node_id=nid, limit_gb=2)])
+        self.settle()
+        self.assertEqual(self.entry_rule(tid)["port"], rule["port"])
+
+    def test_migrate_607_keeps_accounts_without_cycle(self):
+        nid = self.node()
+        aid, member = self.create("member", [nid])
+        expires = int(time.time()) + 3600
+        self.account(aid, max_configs=3, expires_at=expires, node_limits=[dict(node_id=nid, limit_gb=5)])
+        with self.db:
+            strip_cycle_schema(self.db)
+            self.db.execute("PRAGMA user_version=607")
+        self.db.close()
+        self.db = migrations.init_db()
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], 608)
+        self.assertTrue(Path(settings.DB_PATH + ".pre-608.bak").is_file())
+        row = self.db.execute("SELECT * FROM accounts").fetchone()
+        self.assertEqual((row["username"], row["max_configs"], row["expires_at"], row["note"]), ("member", 3, expires, ""))
+        for column in ("created_at", "last_login", "cycle_unit", "cycle_count", "cycle_anchor", "cycle_start"):
+            self.assertIsNone(row[column], column)
+        self.assertEqual(self.call_api("GET", "me", member)["expires_at"], expires)
+        self.assertEqual((self.current(aid)["cycle"], self.current(aid)["traffic"][str(nid)]["limit_gb"]), (None, 5))
+        upgraded = [tuple(r) for r in self.db.execute("PRAGMA table_info(accounts)")]
+        self.db.close()
+        Path(settings.DB_PATH).unlink()
+        self.db = migrations.init_db()
+        self.assertEqual([tuple(r) for r in self.db.execute("PRAGMA table_info(accounts)")], upgraded)
+
+
+    def drain(self):
+        """Tick and acknowledge until every rule removal is confirmed; paused configs stay paused."""
+        for _ in range(10):
+            self.tick()
+            for n in self.db.execute("SELECT id FROM nodes WHERE desired_generation!=applied_generation").fetchall():
+                self.ack(n["id"])
+            if not self.db.execute("SELECT 1 FROM retirements").fetchone():
+                return
+        raise AssertionError("rule removal was not confirmed")
+
+    def test_pause_during_path_switch_withdraws_everything_and_resumes_on_the_same_port(self):
+        entry, original, candidate = (self.node(name) for name in ("entry", "original", "candidate"))
+        self.ready(entry, original, candidate)
+        aid, user = self.create("member", [entry, original, candidate])
+        target = self.call_api("POST", "targets", user, dict(name="target", host="1.1.1.1", port=443))["id"]
+        tid = self.call_api("POST", "topologies", user, dict(name="link", graph=self.graph([entry, original], target)))["id"]
+        self.settle()
+        link = self.call_api("GET", f"topologies/{tid}", user)["link"]
+        self.call_api("POST", f"topologies/{tid}", user, dict(
+            name="link", revision=link["revision"], graph=self.graph([entry, candidate], target)))
+        port = json.loads(self.config(tid)["desired"])["port"]
+        self.tick()
+        self.ack(candidate)
+        self.tick()
+        self.ack(entry)
+        self.assertEqual(self.db.execute("SELECT phase FROM jobs").fetchone()[0], "commit")
+        self.account(aid, enabled=False)
+        self.tick()
+        self.assertFalse(self.db.execute("SELECT 1 FROM jobs").fetchone())
+        self.assertFalse(self.db.execute("SELECT 1 FROM rules").fetchone())
+        self.drain()
+        self.assertEqual(self.config(tid)["state"], "paused")
+        self.assertIn(port, forwarding.reserved(self.db, entry))
+        self.account(aid, enabled=True)
+        self.settle()
+        live = [tuple(r) for r in self.db.execute(
+            "SELECT node_id,port FROM rules WHERE configuration_id=? AND phase='live'", (self.config(tid)["id"],))]
+        self.assertEqual({r[0] for r in live}, {entry, candidate})
+        self.assertIn((entry, port), live)
+        self.assertEqual(self.config(tid)["state"], "active")
+
+    def test_reenable_before_cleanup_says_it_waits_for_the_nodes(self):
+        nid, aid, user, tid, rule = self.member_link()
+        self.account(aid, enabled=False)
+        self.tick()
+        self.assertTrue(self.db.execute("SELECT 1 FROM retirements").fetchone())
+        self.account(aid, enabled=True)
+        self.tick()
+        config = self.config(tid)
+        self.assertEqual((config["state"], config["error"]), ("paused", execution.RESUMING))
+        self.assertEqual(configurations.detail(self.db, tid, aid)["error"], execution.RESUMING)
+        self.account(aid, enabled=False)
+        self.tick()
+        self.assertEqual(self.config(tid)["error"], "账户已停用")
+        self.account(aid, enabled=True)
+        self.settle()
+        self.assertEqual(self.config(tid)["state"], "active")
+        self.assertEqual(self.entry_rule(tid)["port"], rule["port"])
+
+    def test_pausing_an_account_leaves_admin_links_on_shared_nodes_alone(self):
+        nid, aid, user, tid, rule = self.member_link()
+        admin = self.save(self.graph([nid]))
+        self.settle()
+        def admin_rules():
+            return [tuple(r) for r in self.db.execute(
+                "SELECT id,port,phase FROM rules WHERE configuration_id=?", (self.config(admin)["id"],))]
+        before = admin_rules()
+        self.assertTrue(before)
+        self.account(aid, enabled=False)
+        self.drain()
+        self.assertEqual(self.config(tid)["state"], "paused")
+        self.assertEqual(self.config(admin)["state"], "active")
+        self.assertEqual(admin_rules(), before)

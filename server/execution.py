@@ -184,22 +184,36 @@ def plan_nodes(plan):
     return {v["node_id"] for v in doc["graph"]["vertices"] if v["id"] in chosen and v.get("node_id")}
 
 
-def quota_gate(c, config, job, exhausted, now):
-    if config["suspended"] or (not exhausted and config["state"] != "quota"):
+GATED = ("quota", "paused")
+RESUMING = "等待节点确认清理后恢复"
+
+
+def quota_gate(c, config, job, exhausted, now, paused=""):
+    """Withdraw rules on exhausted nodes, keeping desired so the entry port stays reserved.
+
+    paused is the reason an inactive account is paused: every node then counts as exhausted.
+    """
+    if config["suspended"] or (not exhausted and not paused and config["state"] not in GATED):
         return False
     ident = config["id"]
     desired_nodes = plan_nodes(config["desired"])
-    blocked = desired_nodes & exhausted
-    if exhausted:
+    if exhausted or paused:
         live = possibly_live_rules(c, ident, job)
         used = {r["node_id"] for r in live}
         payload = json.loads(job["payload"]) if job else None
         if payload:
             used.update(r["node_id"] for r in payload["new"])
+        if paused:
+            exhausted = used | desired_nodes
+        blocked = desired_nodes & exhausted
         unsafe = used & exhausted
         if unsafe or blocked:
-            names = "、".join(database.get_node(c, nid)["name"] for nid in sorted(unsafe or blocked))
-            error = f"{names} 的流量额度已用完"
+            state = "paused" if paused else "quota"
+            if paused:
+                error = paused
+            else:
+                names = "、".join(database.get_node(c, nid)["name"] for nid in sorted(unsafe or blocked))
+                error = f"{names} 的流量额度已用完"
             old_is_safe = payload and payload["old"] and not config["deleted"] and not any(
                 r["node_id"] in exhausted for r in payload["old"]
             )
@@ -214,23 +228,26 @@ def quota_gate(c, config, job, exhausted, now):
                 retire(c, ident, payload["new"][1:])
                 c.execute("DELETE FROM jobs WHERE configuration_id=?", (ident,))
                 c.execute("UPDATE configurations SET state=?,error=? WHERE id=?",
-                          ("quota" if blocked else "pending", error if blocked else "", ident))
-            elif unsafe:
-                withdraw(c, ident, live, state="quota", error=error)
+                          (state if blocked else "pending", error if blocked else "", ident))
+            elif unsafe or paused and config["applied"]:
+                withdraw(c, ident, live, state=state, error=error)
             elif job:
                 return False  # A safe in-flight job must finish or cancel its superseded intent.
-            elif config["state"] != "quota" or config["error"] != error:
+            elif config["state"] != state or config["error"] != error:
                 # A pending choice can be over quota while the already applied
                 # path stays within quota. Keep that applied path online.
-                c.execute("UPDATE configurations SET state='quota',error=? WHERE id=?", (error, ident))
+                c.execute("UPDATE configurations SET state=?,error=? WHERE id=?", (state, error, ident))
             return True
-    if config["state"] == "quota":
+    if config["state"] in GATED:
         if config["deleted"]:
             return False
         if c.execute("SELECT 1 FROM retirements WHERE configuration_id=?", (ident,)).fetchone():
+            if config["state"] == "paused" and not paused and config["error"] != RESUMING:
+                # The account is usable again; only the removal of the old rules is outstanding.
+                c.execute("UPDATE configurations SET error=? WHERE id=?", (RESUMING, ident))
             return True
         allowed = database.allowed_nodes(c, config["account_id"])
-        if not config["account_enabled"] or allowed is None or not desired_nodes <= allowed:
+        if allowed is None or not desired_nodes <= allowed:
             return True
         c.execute("UPDATE configurations SET state='pending',error='' WHERE id=?", (ident,))
         config.update(state="pending", error="")
@@ -540,7 +557,7 @@ def progress(c, config, row, now):
 
 def tick(c, now=None):
     now = int(time.time()) if now is None else now
-    changed = accounts.expire_due(c, now)
+    changed = quotas.reset_cycles(c, now)
     for r in c.execute("SELECT * FROM retirements").fetchall():
         if (
             confirmed(c, [r["node_id"]])
@@ -554,18 +571,19 @@ def tick(c, now=None):
                 tuple(r),
             )
     exhausted = quotas.exhausted_nodes(c)
+    paused = accounts.paused(c, now)
     for config in [
         dict(r) for r in c.execute(
-            "SELECT f.*,t.suspended,g.account_id,a.enabled AS account_enabled FROM configurations f "
-            "JOIN topologies t ON t.id=f.topology_id JOIN item_groups g ON g.id=t.group_id "
-            "LEFT JOIN accounts a ON a.id=g.account_id ORDER BY f.id"
+            "SELECT f.*,t.suspended,g.account_id FROM configurations f "
+            "JOIN topologies t ON t.id=f.topology_id JOIN item_groups g ON g.id=t.group_id ORDER BY f.id"
         ).fetchall()
     ]:
         before = node_sync.mutation_snapshot(c)
         job = c.execute(
             "SELECT * FROM jobs WHERE configuration_id=?", (config["id"],)
         ).fetchone()
-        if quota_gate(c, config, job, exhausted.get(config["account_id"], set()), now):
+        if quota_gate(c, config, job, exhausted.get(config["account_id"], set()), now,
+                      paused.get(config["account_id"], "")):
             changed = node_sync.finish_mutation(c, before) or changed
             continue
         if job:
@@ -589,7 +607,7 @@ def tick(c, now=None):
     c.execute(
         "DELETE FROM topologies WHERE deleted=1 AND id NOT IN (SELECT topology_id FROM configurations)"
     )
-    accounts.finish_expirations(c)
+    accounts.finish_deletions(c)
     return changed
 
 

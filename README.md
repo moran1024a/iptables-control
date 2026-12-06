@@ -4,7 +4,7 @@
 
 **当前版本为 0.6.5**，支持子账户、可视化拓扑、多入口与多目标、权重灾备、订阅和 7 天网络质量图。主动节点使用 Go + nftables，被动节点使用 Bash + iptables。
 
-**测试版：0.7.0-rc.2** 已发布，子账户管理移到独立的「用户」菜单，并包含 0.7.0-rc.1 的代码整理。可从 0.6.0 及以上版本直接升级，更早版本请先升级到 0.6.5；从 0.6.x 升级后需更新各节点 Agent，从 0.7.0-rc.1 升级只需更新服务端。详见 [Releases](https://github.com/moran1024a/iptables-control/releases) 和[更新记录](CHANGELOG.md)。下文命令仍使用正式版 0.6.5。
+**测试版：0.7.0-rc.3** 已发布，子账户新增流量重置周期和备注，停用和到期改为暂停、不再删除账户，并包含 0.7.0-rc.2 的独立「用户」菜单和 0.7.0-rc.1 的代码整理。可从 0.6.0 及以上版本直接升级，更早版本请先升级到 0.6.5；从 0.6.x 升级后需更新各节点 Agent，从 0.7.0-rc.1、0.7.0-rc.2 升级只需更新服务端。详见 [Releases](https://github.com/moran1024a/iptables-control/releases) 和[更新记录](CHANGELOG.md)。下文命令仍使用正式版 0.6.5。
 
 [下载版本](https://github.com/moran1024a/iptables-control/releases) · [更新记录](CHANGELOG.md) · [问题反馈](https://github.com/moran1024a/iptables-control/issues)
 

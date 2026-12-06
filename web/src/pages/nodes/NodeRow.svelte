@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ago, gigabytes, signed } from '$lib/format';
   import { href } from '$lib/router.svelte';
+  import { session } from '$lib/session.svelte';
   import { MODE_LABEL } from '$lib/status';
   import type { NodeSummary } from '$lib/types';
   import NodeStatusBadge from '$ui/NodeStatusBadge.svelte';
@@ -38,7 +39,7 @@
     </div>
     {#if node.traffic_quota}
       {@const quota = node.traffic_quota}
-      <p class="mt-0.5 text-xs {quota.exhausted ? 'text-warn-text' : 'text-fg-muted'}">已用 {gigabytes(quota.used)}{quota.limit_gb === null ? '' : ` / ${quota.limit_gb} GB`}{quota.exhausted ? ' · 额度已用完' : ''}</p>
+      <p class="mt-0.5 text-xs {quota.exhausted ? 'text-warn-text' : 'text-fg-muted'}">{session.cycleEnd !== null ? '本期已用' : '已用'} {gigabytes(quota.used)}{quota.limit_gb === null ? '' : ` / ${quota.limit_gb} GB`}{quota.exhausted ? ' · 额度已用完' : ''}</p>
     {/if}
   </div>
   <StatusBar bar={node.bar} size="xs" class="hidden md:block" />

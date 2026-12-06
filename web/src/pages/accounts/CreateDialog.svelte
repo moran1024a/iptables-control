@@ -7,18 +7,19 @@
   import Field from '$ui/Field.svelte';
   import FormDialog from '$ui/FormDialog.svelte';
   import Input from '$ui/Input.svelte';
-  import { createBody, type CreateDraft } from './account-logic';
+  import { createBody, cycleDraft, today, type CreateDraft } from './account-logic';
+  import CycleField from './CycleField.svelte';
   import ExpiryField from './ExpiryField.svelte';
   import PasswordField from './PasswordField.svelte';
 
   type Props = { open?: boolean; nodes: AccountNode[]; oncreated: (id: number) => void };
   let { open = $bindable(false), nodes, oncreated }: Props = $props();
 
-  const form = new FormState(['username', 'password', 'expires_at', 'node_ids']);
-  const blank = (): CreateDraft => ({ username: '', password: '', expiry: '', node_ids: [] });
+  const form = new FormState(['username', 'password', 'note', 'expires_at', 'cycle', 'node_ids']);
+  const blank = (): CreateDraft => ({ username: '', password: '', note: '', expiry: '', cycle: cycleDraft(null, today()), node_ids: [] });
   let draft = $state(blank());
   let showPassword = $state(false);
-  const dirty = $derived(!!draft.username || !!draft.password || !!draft.expiry || draft.node_ids.length > 0);
+  const dirty = $derived(!!draft.username || !!draft.password || !!draft.note || !!draft.expiry || !!draft.cycle.unit || draft.node_ids.length > 0);
 
   // Every opening starts empty.
   $effect(() => {
@@ -51,7 +52,13 @@
     {/snippet}
   </Field>
   <PasswordField bind:value={draft.password} bind:show={showPassword} label="密码" hint="8–128 位" required error={form.errors.password} />
+  <Field label="备注" optional hint="最长 64 个字符，只有管理员可见" error={form.errors.note}>
+    {#snippet children({ id, invalid })}
+      <Input {id} {invalid} maxlength={64} bind:value={draft.note} autocomplete="off" />
+    {/snippet}
+  </Field>
   <ExpiryField bind:value={draft.expiry} error={form.errors.expires_at} />
+  <CycleField bind:draft={draft.cycle} error={form.errors.cycle} />
   <fieldset class="min-w-0 rounded-md border p-2.5">
     <legend class="px-1 text-sm font-medium">可使用的节点</legend>
     {#if form.errors.node_ids}<p class="text-xs text-danger-text">{form.errors.node_ids}</p>{/if}

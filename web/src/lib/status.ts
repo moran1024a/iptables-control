@@ -27,6 +27,8 @@ export const LINK_STATE: Record<string, { label: string; tone: Tone; live?: bool
   quota: { label: '额度已用完', tone: 'warn' },
   quota_cleaning: { label: '超额 · 等待停用', tone: 'warn', live: true },
   quota_waiting: { label: '新路径额度不足', tone: 'warn' },
+  // A disabled or expired sub-account, or one waiting for cleanup after re-enable: rules withdrawn, entry port kept; `error` says which.
+  paused: { label: '已暂停', tone: 'idle', live: true },
 };
 /** Bucket used by state filters. */
 export function linkStateGroup(state: string): string {

@@ -1,7 +1,8 @@
-// Pure helpers for the user pages: status, expiry, filters, traffic and the two edit sections of the detail page.
+// Pure helpers for the user pages: status, expiry, filters, traffic and the edit sections of the detail page.
+// Account dates use a fixed UTC+8 calendar, like the server's traffic cycles.
 import { FieldError, snapshot } from '$lib/form.svelte';
-import { dateTime } from '$lib/format';
-import type { Account, AccountNode, AccountSave, TrafficQuota } from '$lib/types';
+import { parseUtc8, UTC8, utc8Date, utc8Input } from '$lib/format';
+import type { Account, AccountNode, AccountSave, Cycle, CycleUnit, TrafficQuota } from '$lib/types';
 import type { Tone } from '$ui/Badge.svelte';
 
 export const DAY = 86400;
@@ -12,43 +13,46 @@ export const MAX_GB = 1_000_000_000;
 
 // ---- status -------------------------------------------------------------------------------------
 
-export type Status = 'expiring' | 'disabled' | 'enabled';
+export type Status = 'deleting' | 'disabled' | 'expired' | 'enabled';
 export const STATUS: Record<Status, { label: string; tone: Tone }> = {
-  expiring: { label: '清理中', tone: 'warn' },
+  deleting: { label: '删除中', tone: 'warn' },
   disabled: { label: '已停用', tone: 'idle' },
+  expired: { label: '已到期', tone: 'warn' },
   enabled: { label: '已启用', tone: 'ok' },
 };
-type Flags = Pick<Account, 'enabled' | 'expiring'>;
-/** Being cleaned up wins over disabled, which wins over enabled. */
-export const status = (account: Flags): Status => (account.expiring ? 'expiring' : account.enabled ? 'enabled' : 'disabled');
+type Flags = Pick<Account, 'enabled' | 'expired' | 'deleting'>;
+/** Being deleted wins over disabled, which wins over expired, which wins over enabled. */
+export const status = (account: Flags): Status =>
+  account.deleting ? 'deleting' : !account.enabled ? 'disabled' : account.expired ? 'expired' : 'enabled';
 /** Logging in as the account works only while it is usable. */
-export const canLogin = (account: Flags) => account.enabled && !account.expiring;
+export const canLogin = (account: Flags) => status(account) === 'enabled';
 
 // ---- expiry -------------------------------------------------------------------------------------
 
-export const expiringSoon = (account: Pick<Account, 'expiring' | 'expires_at'>, now: number) =>
-  !account.expiring && account.expires_at !== null && account.expires_at - now <= SOON_DAYS * DAY;
+export const expiringSoon = (account: Pick<Account, 'deleting' | 'expired' | 'expires_at'>, now: number) =>
+  !account.deleting && !account.expired && account.expires_at !== null && account.expires_at - now <= SOON_DAYS * DAY;
 
-const midnight = (ts: number) => new Date(ts * 1000).setHours(0, 0, 0, 0);
+/** Day number in the UTC+8 calendar. */
+const day8 = (ts: number) => Math.floor((ts + UTC8) / DAY);
 
-/** "剩 N 天" counted in local calendar days; `warn` within SOON_DAYS. */
-export function expiry(expiresAt: number | null, now: number): { label: string; warn: boolean } {
+/** "剩 N 天" counted in UTC+8 calendar days; `warn` within SOON_DAYS. 已到期 follows the server's flag, not the browser clock. */
+export function expiry(expiresAt: number | null, now: number, expired = expiresAt !== null && expiresAt <= now): { label: string; warn: boolean } {
   if (expiresAt === null) return { label: '长期有效', warn: false };
-  const days = Math.round((midnight(expiresAt) - midnight(now)) / 86_400_000);
+  const days = day8(expiresAt) - day8(now);
   return {
-    label: expiresAt <= now ? '已到期' : days <= 0 ? '今天到期' : `剩 ${days} 天`,
+    label: expired ? '已到期' : days <= 0 ? '今天到期' : `剩 ${days} 天`,
     warn: expiresAt - now <= SOON_DAYS * DAY,
   };
 }
 
-/** Value for a datetime-local input, in local time. */
-export const toInput = (ts: number | null) => (ts ? dateTime(ts).replace(' ', 'T') : '');
+/** Value for the expiry datetime-local input, in UTC+8. */
+export const toInput = utc8Input;
 
-/** Epoch seconds from a datetime-local value; empty means no expiry. */
+/** Epoch seconds from a UTC+8 datetime-local value; empty means no expiry. */
 export function parseExpiry(input: string): number | null {
   if (!input) return null;
-  const ts = new Date(input).getTime() / 1000;
-  if (!Number.isSafeInteger(ts)) throw new FieldError('到期时间无效', 'expires_at');
+  const ts = parseUtc8(input);
+  if (ts === null || !input.includes('T')) throw new FieldError('到期时间无效', 'expires_at');
   return ts;
 }
 
@@ -59,14 +63,63 @@ export const EXTENSIONS: Extension[] = [
   { label: '+1 年', years: 1 },
 ];
 
-/** Extend from the later of now and the current input, keeping the local time of day. */
+/** Extend from the later of now and the current input, keeping the UTC+8 time of day. */
 export function extend(input: string, now: number, by: Extension): string {
-  const current = input ? new Date(input).getTime() : NaN;
-  const base = new Date(Math.max(Math.floor(now) * 1000, Number.isFinite(current) ? current : 0));
-  if ('years' in by) base.setFullYear(base.getFullYear() + by.years);
-  else base.setDate(base.getDate() + by.days);
-  return toInput(Math.floor(base.getTime() / 1000));
+  const base = Math.max(Math.floor(now), parseUtc8(input) ?? 0);
+  if ('days' in by) return toInput(base + by.days * DAY);
+  // UTC+8 has no daylight saving, so shifting the UTC fields of the shifted instant is exact.
+  const d = new Date((base + UTC8) * 1000);
+  d.setUTCFullYear(d.getUTCFullYear() + by.years);
+  return toInput(d.getTime() / 1000 - UTC8);
 }
+
+/** Today in UTC+8, for date inputs. */
+export const today = (now = Date.now() / 1000) => utc8Date(now);
+
+// ---- traffic cycle ------------------------------------------------------------------------------
+
+export const CYCLE_UNITS: { value: CycleUnit | ''; label: string }[] = [
+  { value: '', label: '不重置' },
+  { value: 'day', label: '天' },
+  { value: 'month', label: '月' },
+  { value: 'quarter', label: '季' },
+  { value: 'year', label: '年' },
+];
+/** "每 N …" wording per unit. */
+export const CYCLE_WORD: Record<CycleUnit, string> = { day: '天', month: '个月', quarter: '个季度', year: '年' };
+
+/** `unit` "" means no automatic reset; count and anchor are kept as typed. */
+export interface CycleDraft {
+  unit: CycleUnit | '';
+  count: string;
+  anchor: string;
+}
+/** The draft for a saved cycle; without one, a count of 1 counted from `start` (today in UTC+8) is offered. */
+export const cycleDraft = (cycle: Cycle | null, start: string): CycleDraft => ({
+  unit: cycle?.unit ?? '',
+  count: String(cycle?.count ?? 1),
+  anchor: cycle?.anchor ?? start,
+});
+
+/** The cycle a draft describes, checked like the server does. */
+export function cycleValue(draft: CycleDraft): Cycle | null {
+  if (!draft.unit) return null;
+  if (!/^[0-9]{1,3}$/.test(draft.count) || Number(draft.count) < 1) throw new FieldError('重置间隔须为 1～999 的整数', 'cycle');
+  const year = Number(draft.anchor.slice(0, 4));
+  if (parseUtc8(draft.anchor) === null || draft.anchor.includes('T') || year < 2000)
+    throw new FieldError('请选择有效的周期起始日期', 'cycle');
+  return { unit: draft.unit, count: Number(draft.count), anchor: draft.anchor };
+}
+
+/** "每 1 个月" for a saved cycle. */
+export const cycleLabel = (cycle: Cycle | null) => (cycle ? `每 ${cycle.count} ${CYCLE_WORD[cycle.unit]}` : '不重置');
+
+export const cycleFields = (account: Account) => snapshot(account.cycle);
+export const cycleDirty = (draft: CycleDraft, base: Account) =>
+  draft.unit
+    ? !base.cycle || draft.unit !== base.cycle.unit || draft.count !== String(base.cycle.count) || draft.anchor !== base.cycle.anchor
+    : base.cycle !== null;
+export const cycleBody = (draft: CycleDraft): AccountSave => ({ cycle: cycleValue(draft) });
 
 // ---- traffic ------------------------------------------------------------------------------------
 
@@ -98,28 +151,30 @@ export function quotaPercent(quota: Pick<TrafficQuota, 'limit_gb' | 'used'> | un
 
 // ---- list filters -------------------------------------------------------------------------------
 
-export type Filter = '' | 'enabled' | 'disabled' | 'soon' | 'exhausted' | 'expiring';
+export type Filter = '' | 'enabled' | 'disabled' | 'expired' | 'soon' | 'exhausted' | 'deleting';
 export const FILTERS: { value: Filter; label: string }[] = [
   { value: '', label: '全部' },
   { value: 'enabled', label: '启用' },
   { value: 'disabled', label: '停用' },
+  { value: 'expired', label: '已到期' },
   { value: 'soon', label: '即将到期' },
   { value: 'exhausted', label: '额度用尽' },
-  { value: 'expiring', label: '清理中' },
+  { value: 'deleting', label: '删除中' },
 ];
 
+/** 启用 and 停用 follow the status badge; 已到期 lists every account to renew, disabled ones included. */
 export function inFilter(account: Account, filter: Filter, now: number, nodes: AccountNode[]): boolean {
   switch (filter) {
     case 'enabled':
-      return account.enabled && !account.expiring;
     case 'disabled':
-      return !account.enabled && !account.expiring;
+    case 'deleting':
+      return status(account) === filter;
+    case 'expired':
+      return account.expired && !account.deleting;
     case 'soon':
       return expiringSoon(account, now);
     case 'exhausted':
-      return !account.expiring && exhaustedNodes(account, nodes) > 0;
-    case 'expiring':
-      return account.expiring;
+      return !account.deleting && exhaustedNodes(account, nodes) > 0;
     default:
       return true;
   }
@@ -148,14 +203,18 @@ export const randomPassword = () =>
 export interface CreateDraft {
   username: string;
   password: string;
+  note: string;
   expiry: string;
+  cycle: CycleDraft;
   node_ids: number[];
 }
 export const createBody = (draft: CreateDraft): AccountSave => ({
   username: draft.username.trim(),
   password: draft.password,
   node_ids: draft.node_ids,
+  ...(draft.note.trim() ? { note: draft.note.trim() } : {}),
   ...(draft.expiry ? { expires_at: parseExpiry(draft.expiry) } : {}),
+  ...(draft.cycle.unit ? { cycle: cycleValue(draft.cycle) } : {}),
 });
 
 // ---- detail page: basic section -----------------------------------------------------------------
@@ -163,27 +222,39 @@ export const createBody = (draft: CreateDraft): AccountSave => ({
 export interface BasicDraft {
   username: string;
   password: string;
+  note: string;
   expiry: string;
   max_configs: string;
 }
 export const basicDraft = (account: Account): BasicDraft => ({
   username: account.username,
   password: '',
+  note: account.note,
   expiry: toInput(account.expires_at),
   max_configs: String(account.max_configs ?? ''),
 });
 /** The server values this section edits: when they differ from the draft's starting point, saving would overwrite someone else. */
-export const basicFields = (account: Account) => snapshot([account.username, account.expires_at, account.max_configs]);
+export const basicFields = (account: Account) => snapshot([account.username, account.note, account.expires_at, account.max_configs]);
+/** The browser may drop ":00" seconds from a datetime-local value; compare the instant instead. */
+function sameExpiry(input: string, expiresAt: number | null) {
+  try {
+    return parseExpiry(input) === expiresAt;
+  } catch {
+    return false;
+  }
+}
 export const basicDirty = (draft: BasicDraft, base: Account) =>
   !!draft.password ||
   draft.username !== base.username ||
-  draft.expiry !== toInput(base.expires_at) ||
+  draft.note !== base.note ||
+  !sameExpiry(draft.expiry, base.expires_at) ||
   draft.max_configs !== String(base.max_configs ?? '');
 /** Expiry is sent only when changed, so an untouched past-due value never blocks a save. */
 export function basicBody(draft: BasicDraft, base: Account): AccountSave {
   return {
     username: draft.username.trim(),
-    ...(draft.expiry !== toInput(base.expires_at) ? { expires_at: parseExpiry(draft.expiry) } : {}),
+    note: draft.note.trim(),
+    ...(!sameExpiry(draft.expiry, base.expires_at) ? { expires_at: parseExpiry(draft.expiry) } : {}),
     max_configs: amount(draft.max_configs, MAX_CONFIGS, 'max_configs'),
     ...(draft.password ? { password: draft.password } : {}),
   };

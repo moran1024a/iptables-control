@@ -268,6 +268,24 @@ class FailoverTests(Fixture, unittest.TestCase):
         self.step()
         self.assertEqual(self.config()['desired'], original)
 
+    def test_paused_account_configurations_are_untouched(self):
+        self.network()
+        original = self.config()['desired']
+        aid = self.db.execute("INSERT INTO accounts(username,password_hash,enabled) VALUES ('member','x',0)").lastrowid
+        self.db.execute("UPDATE item_groups SET account_id=? WHERE builtin=1 AND kind IN ('topologies','targets')", (aid,))
+        self.db.executemany('INSERT INTO account_nodes(account_id,node_id) VALUES (?,?)', [(aid, n) for n in self.ids])
+        self.prime()
+        self.assertEqual(self.config()['desired'], original)
+        self.assertEqual(self.preview()['message'], '账户已停用')
+        self.db.execute('UPDATE accounts SET enabled=1,expires_at=?', (self.now,))
+        self.prime()
+        self.assertEqual(self.config()['desired'], original)
+        self.assertEqual(self.preview()['message'], '账户已到期')
+        self.db.execute('UPDATE accounts SET expires_at=NULL')
+        self.assertEqual(self.preview()['message'], '')
+        self.prime()
+        self.assertEqual(self.desired(), [f'v{n}' for n in (self.e, self.p, self.b)] + [f't{self.t}'])
+
     def test_entry_failure_does_not_trigger_and_new_passive_backup_is_excluded(self):
         self.network()
         self.dead = {self.e}

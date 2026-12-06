@@ -1,7 +1,6 @@
 """Subaccounts and their use of shared forwarding nodes."""
 import json
 import re
-import secrets
 import time
 import database
 import errors
@@ -11,7 +10,7 @@ import security
 import settings
 
 
-# Also gate reads between the expiry instant and the next cleanup cycle.
+# Disabled and expired accounts are kept, but paused: no sessions, subscriptions or forwarding.
 ACTIVE_SQL = "a.enabled=1 AND a.expiring=0 AND (a.expires_at IS NULL OR a.expires_at>CAST(strftime('%s','now') AS INTEGER))"
 
 
@@ -27,6 +26,35 @@ def password(value):
     return value
 
 
+def note(value):
+    if type(value) is not str or len(value.strip()) > 64 or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise errors.UserError("备注最长 64 个字符，且不能换行", "note")
+    return value.strip()
+
+
+def pause_reason(row, now):
+    """Why the forwarding of an existing, not deleting account is paused, or ''."""
+    if row["expiring"]:
+        return ""
+    if not row["enabled"]:
+        return "账户已停用"
+    return "账户已到期" if row["expires_at"] is not None and row["expires_at"] <= now else ""
+
+
+def paused(c, now):
+    return {r["id"]: reason for r in c.execute("SELECT id,enabled,expires_at,expiring FROM accounts")
+            if (reason := pause_reason(r, now))}
+
+
+def term(c, ident, now=None):
+    """Expiry and end of the current allowance period, shown to the account itself."""
+    row = child(c, ident) if ident is not None else None
+    cycle = row and quotas.account_cycle(row)
+    now = int(time.time()) if now is None else now
+    return dict(expires_at=row["expires_at"] if row else None,
+                cycle_end=quotas.period(**cycle, now=now)[1] if cycle else None)
+
+
 def child(c, ident):
     row = c.execute("SELECT * FROM accounts WHERE id=?", (ident,)).fetchone()
     if row is None:
@@ -40,7 +68,8 @@ def topologies(c, account_id):
 
 def listing(c):
     result = []
-    for row in c.execute("SELECT id,username,enabled,revision,max_configs,expires_at,expiring FROM accounts ORDER BY id"):
+    now = int(time.time())
+    for row in c.execute("SELECT * FROM accounts ORDER BY id").fetchall():
         ident = row["id"]
         grants = database.allowed_nodes(c, ident)
         cleanup = c.execute(
@@ -50,9 +79,13 @@ def listing(c):
             "JOIN item_groups g ON g.id=t.group_id WHERE g.account_id=?",
             (ident,),
         ).fetchone()[0]
-        expired = row["expires_at"] is not None and row["expires_at"] <= int(time.time())
-        result.append(dict(row, enabled=bool(row["enabled"]), expiring=bool(row["expiring"] or expired),
-                           node_ids=sorted(grants), cleanup_nodes=cleanup,
+        cycle = quotas.account_cycle(row)
+        start, end = quotas.period(**cycle, now=now) if cycle else (None, None)
+        result.append(dict({k: row[k] for k in ("id", "username", "revision", "max_configs", "expires_at",
+                                                "note", "created_at", "last_login")},
+                           enabled=bool(row["enabled"]), cycle=cycle, cycle_start=start, cycle_end=end,
+                           expired=row["expires_at"] is not None and row["expires_at"] <= now,
+                           deleting=bool(row["expiring"]), node_ids=sorted(grants), cleanup_nodes=cleanup,
                            hidden_node_ids=sorted(database.hidden_nodes(c, ident)),
                            config_count=quotas.config_count(c, ident),
                            traffic=quotas.node_view(c, ident)))
@@ -69,7 +102,7 @@ def check_revision(row, body):
 def save(c, body, ident=None):
     old = child(c, ident) if ident is not None else None
     now = int(time.time())
-    if old and (old["expiring"] or old["expires_at"] is not None and old["expires_at"] <= now):
+    if old and old["expiring"]:
         raise errors.UserError("账户正在清理", status=409)
     if old:
         check_revision(old, body)
@@ -105,29 +138,40 @@ def save(c, body, ident=None):
     max_configs = quotas.optional_limit(body.get("max_configs", old["max_configs"] if old else None),
                                        quotas.MAX_CONFIGS, "max_configs", "配置数量上限")
     expires = body.get("expires_at", old["expires_at"] if old else None)
-    if expires is not None and (type(expires) is not int or not now < expires <= 253402300799):
+    # An already passed expiry may stay while other fields change; a new one must lie ahead.
+    if expires is not None and (not old or type(expires) is not int or expires != old["expires_at"]) and (
+            type(expires) is not int or not now < expires <= 253402300799):
         raise errors.UserError("请选择将来的到期时间，或留空长期有效", "expires_at")
+    remark = note(body.get("note", old["note"] if old else ""))
+    old_cycle = quotas.account_cycle(old) if old else None
+    cycle = quotas.cycle(body["cycle"]) if "cycle" in body else old_cycle
+    # A changed cycle keeps this period's usage; its new boundaries apply from the next reset.
+    if cycle:
+        start = old["cycle_start"] if cycle == old_cycle else quotas.period(**cycle, now=now)[0]
+        columns = (cycle["unit"], cycle["count"], cycle["anchor"], start)
+    else:
+        columns = (None,) * 4
+    columns = (name, hashed, enabled, max_configs, expires, remark, *columns)
     if not old:
         ident = c.execute(
-            "INSERT INTO accounts(username,password_hash,enabled,max_configs,expires_at) VALUES (?,?,?,?,?)",
-            (name, hashed, enabled, max_configs, expires),
+            "INSERT INTO accounts(username,password_hash,enabled,max_configs,expires_at,note,"
+            "cycle_unit,cycle_count,cycle_anchor,cycle_start,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (*columns, now),
         ).lastrowid
         c.executemany(
             "INSERT INTO item_groups(kind,name,builtin,account_id) VALUES (?,?,1,?)",
             [(kind, settings.DEFAULT_GROUP, ident) for kind in settings.KINDS if kind != "nodes"],
         )
     else:
-        c.execute("UPDATE accounts SET username=?,password_hash=?,enabled=?,max_configs=?,expires_at=?,"
-                  "revision=revision+1 WHERE id=?", (name, hashed, enabled, max_configs, expires, ident))
+        c.execute("UPDATE accounts SET username=?,password_hash=?,enabled=?,max_configs=?,expires_at=?,note=?,"
+                  "cycle_unit=?,cycle_count=?,cycle_anchor=?,cycle_start=?,revision=revision+1 WHERE id=?",
+                  (*columns, ident))
+        # Disabling only pauses forwarding (see execution.tick); links and ports are kept.
         if reset or not enabled or old["username"] != name:
             c.execute("DELETE FROM sessions WHERE account_id=?", (ident,))
-        if not enabled and old["enabled"]:
-            # Previously shared links require an explicit re-enable and a fresh token.
-            for row in c.execute("SELECT id FROM subscriptions WHERE account_id=?", (ident,)).fetchall():
-                c.execute("UPDATE subscriptions SET enabled=0,token=? WHERE id=?", (secrets.token_hex(32), row[0]))
         removed = previous - grant
-        if (not enabled and old["enabled"]) or removed:
-            suspend(c, ident, None if not enabled else removed)
+        if removed:
+            suspend(c, ident, removed)
     c.executemany("DELETE FROM account_nodes WHERE account_id=? AND node_id=?", [(ident, n) for n in previous - grant])
     c.executemany("INSERT INTO account_nodes(account_id,node_id,hide_addresses) VALUES (?,?,?)",
                   [(ident, n, int(n in hidden)) for n in grant - previous])
@@ -216,15 +260,7 @@ def delete(c, body, ident):
     return {}
 
 
-def expire_due(c, now):
-    due = c.execute("SELECT id FROM accounts WHERE expiring=0 AND expires_at<=?", (now,)).fetchall()
-    changed = False
-    for row in due:
-        changed = start_deletion(c, row["id"]) or changed
-    return changed
-
-
-def finish_expirations(c):
+def finish_deletions(c):
     # The executor deletes a topology only after its last rule retirement has been acknowledged.
     ready = c.execute(
         "SELECT a.id FROM accounts a WHERE a.expiring=1 AND NOT EXISTS (SELECT 1 FROM topologies t "

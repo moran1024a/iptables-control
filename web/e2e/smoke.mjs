@@ -55,7 +55,7 @@ const browser = await chromium.launch({ channel: channel === 'bundled' ? undefin
 const problems = [];
 let step = 'start';
 try {
-  const context = await browser.newContext({ viewport: { width: 1366, height: 900 } });
+  const context = await browser.newContext({ viewport: { width: 1366, height: 900 }, timezoneId: 'America/New_York' });
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   page.on('pageerror', (error) => problems.push(`[${step}] page error: ${error.message}`));
@@ -171,16 +171,23 @@ try {
   assert((await accountDialog.getByLabel('密码', { exact: false }).inputValue()).length >= 16, 'password generation');
   await accountDialog.getByRole('button', { name: '隐藏', exact: true }).click();
   await accountDialog.getByLabel('密码').fill('smoke-member-password');
-  const expiry = new Date();
-  expiry.setDate(expiry.getDate() + 7);
-  const localExpiry = new Date(expiry.getTime() - expiry.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
-  await accountDialog.getByLabel('到期时间').fill(localExpiry);
+  // Account dates are entered and shown in UTC+8, whatever the browser's time zone.
+  const utc8 = (seconds) => new Date((seconds + 8 * 3600) * 1000).toISOString();
+  const expiry = Math.floor(Date.now() / 1000) + 7 * 86400;
+  await accountDialog.getByLabel('到期时间').fill(utc8(expiry).slice(0, 19));
+  await accountDialog.getByLabel('备注').fill('冒烟备注');
+  await accountDialog.getByLabel('流量重置周期').selectOption('month');
+  const anchor = utc8(Math.floor(Date.now() / 1000)).slice(0, 10);
+  assert((await accountDialog.getByLabel('周期对齐日期').inputValue()) === anchor, 'cycle starts today in UTC+8');
   await accountDialog.getByRole('checkbox', { name: /香港入口/ }).check();
   await accountDialog.getByRole('checkbox', { name: /东京中转/ }).check();
   await accountDialog.getByRole('button', { name: '保存' }).click();
   await heading('smoke-member').waitFor();
   assert(/#\/accounts\/\d+$/.test(page.url()), 'new account opens its detail page');
+  await page.getByText(/冒烟备注 · 创建于 .* · 从未登录/).waitFor();
   const section = (name) => page.locator('section').filter({ has: page.getByRole('heading', { name, exact: true }) });
+  await section('流量周期').getByText('每 1 个月').waitFor();
+  await section('流量周期').getByText(anchor, { exact: false }).first().waitFor();
   await section('基本信息').getByLabel('配置数量上限').fill('2');
   await section('基本信息').getByRole('button', { name: '保存' }).click();
   await section('节点与额度').getByLabel('香港入口 流量额度（GB）').fill('10');
@@ -188,10 +195,16 @@ try {
   // Waits until the first save and its reload are done, then saves the second section.
   await section('节点与额度').getByRole('button', { name: '保存' }).click();
   await section('节点与额度').getByRole('button', { name: '取消' }).waitFor({ state: 'detached' });
+  await section('流量周期').getByLabel('重置间隔').fill('2');
+  await section('流量周期').getByRole('button', { name: '保存' }).click();
+  await section('流量周期').getByText('每 2 个月').waitFor();
+  await section('节点与额度').getByText(/本期已用/).first().waitFor();
   const accounts = await (await page.request.get(server.url + 'api/accounts')).json();
   const saved = accounts.accounts.find((a) => a.username === 'smoke-member');
   const nodeId = (name) => accounts.nodes.find((n) => n.name === name)?.id;
-  assert(saved?.expires_at === Math.floor(expiry.getTime() / 1000), 'account expiry is saved in epoch seconds');
+  assert(saved?.expires_at === expiry, 'account expiry is saved in epoch seconds');
+  assert(saved.note === '冒烟备注' && saved.cycle?.unit === 'month' && saved.cycle.count === 2 && saved.cycle.anchor === anchor && saved.cycle_end > Date.now() / 1000,
+    'note and cycle are saved');
   assert(saved.max_configs === 2 && saved.traffic[nodeId('香港入口')]?.limit_gb === 10 && saved.hidden_node_ids.includes(nodeId('东京中转')),
     'both detail sections are saved');
   assert((await page.request.post(server.url + 'api/accounts', { data: { username: 'smoke-other', password: 'smoke-other-password' } })).ok(),
@@ -203,6 +216,7 @@ try {
   await page.getByPlaceholder('搜索用户名').fill('SMOKE-M');
   await accountRows.filter({ hasText: 'smoke-other' }).waitFor({ state: 'detached' });
   assert((await accountRows.count()) === 1 && (await accountRows.filter({ hasText: 'smoke-member' }).count()) === 1, 'search narrows the list to the member');
+  await accountRows.filter({ hasText: '冒烟备注' }).filter({ hasText: '从未登录' }).waitFor();
   const member = await browser.newPage();
   try {
     await member.goto(server.url);
@@ -211,6 +225,8 @@ try {
     await member.getByRole('button', { name: '登录' }).click();
     await member.getByRole('heading', { name: '总览', level: 1 }).waitFor();
     await member.evaluate(() => (location.hash = '#/nodes'));
+    await member.getByText(/账户 .* 到期 · 流量额度 .* 重置（UTC\+8）/).waitFor();
+    await member.getByRole('link', { name: /香港入口/ }).getByText(/本期已用/).waitFor();
     await member.getByRole('link', { name: /香港入口/ }).click();
     await member.getByRole('heading', { name: '连接地址' }).waitFor();
     await member.getByText(/剩余 10 GB/).waitFor();

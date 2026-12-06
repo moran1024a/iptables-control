@@ -319,7 +319,7 @@ def view(c, r, suspended=False, visible=None):
         for p in (current, desired) if p for v in p["graph"]["vertices"]
     )
     if private_path:
-        if error and state != "quota":
+        if error and state not in execution.GATED:
             error = "链路同步存在异常，请联系管理员"
         if failover_status.get("phase") == "unavailable" and failover_status.get("message"):
             failover_status["message"] = "无可用备用路径"
@@ -358,10 +358,10 @@ def view(c, r, suspended=False, visible=None):
         error=error,
         switching=bool(job),
         active_path=current["graph_path"] if current else [],
-        pending_path=desired["graph_path"] if desired and state not in ("active", "suspended", "quota", "quota_cleaning") else [],
+        pending_path=desired["graph_path"] if desired and state not in ("active", "suspended", "quota", "quota_cleaning", "paused") else [],
         active_graph=node_visibility.graph(current["graph"], visible) if current else None,
         pending_graph=node_visibility.graph(desired["graph"], visible)
-                      if desired and state not in ("active", "suspended", "quota", "quota_cleaning") else None,
+                      if desired and state not in ("active", "suspended", "quota", "quota_cleaning", "paused") else None,
         port=None if entry_private else (current or desired or {}).get("port"),
         connection=connection,
         target_address=target_addresses.describe(c, plan, target) if target else None,

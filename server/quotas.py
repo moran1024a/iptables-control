@@ -1,10 +1,16 @@
-"""Per-account configuration limits and per-node forwarding allowances."""
+"""Per-account configuration limits, per-node forwarding allowances and their reset cycles."""
 
+import calendar
+import datetime
+import re
 import errors
 
 GB = 1_000_000_000
 MAX_CONFIGS = 1_000_000
 MAX_GB = 1_000_000_000
+# Cycle boundaries fall at 00:00 in the panel's fixed time zone.
+TZ = datetime.timezone(datetime.timedelta(hours=8))
+CYCLE_MONTHS = dict(month=1, quarter=3, year=12)
 
 
 def optional_limit(value, maximum, field, label):
@@ -106,3 +112,64 @@ def exhausted_nodes(c):
         if used_bytes(r) >= r["limit_gb"] * GB:
             result.setdefault(r["account_id"], set()).add(r["node_id"])
     return result
+
+
+def cycle(value):
+    """None (no reset) or a validated {unit, count, anchor}."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or value.get("unit") not in ("day", *CYCLE_MONTHS):
+        raise errors.UserError("请选择重置周期：日、月、季或年", "cycle")
+    if type(value.get("count")) is not int or not 1 <= value["count"] <= 999:
+        raise errors.UserError("重置间隔须为 1～999 的整数", "cycle")
+    anchor = value.get("anchor")
+    try:
+        if type(anchor) is not str or not re.fullmatch("[0-9]{4}-[0-9]{2}-[0-9]{2}", anchor):
+            raise ValueError
+        if not 2000 <= datetime.date.fromisoformat(anchor).year <= 9999:
+            raise ValueError
+    except ValueError:
+        raise errors.UserError("请选择有效的周期起始日期", "cycle") from None
+    return dict(unit=value["unit"], count=value["count"], anchor=anchor)
+
+
+def period_start(unit, count, anchor, k):
+    # Always measured from the anchor, so a clamped month end does not drift.
+    base = datetime.date.fromisoformat(anchor)
+    if unit == "day":
+        day = base + datetime.timedelta(days=k * count)
+    else:
+        year, month = divmod(base.year * 12 + base.month - 1 + k * count * CYCLE_MONTHS[unit], 12)
+        day = datetime.date(year, month + 1, min(base.day, calendar.monthrange(year, month + 1)[1]))
+    return int(datetime.datetime.combine(day, datetime.time(), TZ).timestamp())
+
+
+def period(unit, count, anchor, now):
+    """The current (start, end) of a cycle; the anchor may lie in the future."""
+    base = datetime.date.fromisoformat(anchor)
+    if unit == "day":
+        k = (now - period_start(unit, count, anchor, 0)) // (count * 86400)
+    else:
+        today = datetime.datetime.fromtimestamp(now, TZ).date()
+        k = (today.year * 12 + today.month - base.year * 12 - base.month) // (count * CYCLE_MONTHS[unit])
+    while period_start(unit, count, anchor, k) > now:
+        k -= 1
+    while period_start(unit, count, anchor, k + 1) <= now:
+        k += 1
+    return period_start(unit, count, anchor, k), period_start(unit, count, anchor, k + 1)
+
+
+def account_cycle(row):
+    return dict(unit=row["cycle_unit"], count=row["cycle_count"], anchor=row["cycle_anchor"]) if row["cycle_unit"] else None
+
+
+def reset_cycles(c, now):
+    """Start a new allowance period once per boundary, however many boundaries were missed."""
+    changed = False
+    for row in c.execute("SELECT * FROM accounts WHERE cycle_unit IS NOT NULL AND expiring=0").fetchall():
+        start = period(**account_cycle(row), now=now)[0]
+        if row["cycle_start"] is None or start > row["cycle_start"]:
+            c.execute("UPDATE account_node_traffic SET baseline=total WHERE account_id=?", (row["id"],))
+            c.execute("UPDATE accounts SET cycle_start=? WHERE id=?", (start, row["id"]))
+            changed = True
+    return changed

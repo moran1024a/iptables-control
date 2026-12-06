@@ -1,7 +1,8 @@
 <script lang="ts">
   import { get } from '$lib/api';
-  import { gigabytes } from '$lib/format';
+  import { gigabytes, utc8DateTime } from '$lib/format';
   import { usePoll } from '$lib/poll.svelte';
+  import { session } from '$lib/session.svelte';
   import { MODE_LABEL } from '$lib/status';
   import type { NodeSummary } from '$lib/types';
   import Alert from '$ui/Alert.svelte';
@@ -14,7 +15,10 @@
   import Page from '../../layout/Page.svelte';
 
   let { id }: { id: number } = $props();
-  const poll = usePoll((signal) => get<{ node: NodeSummary }>(`nodes/${id}`, { signal }), { interval: 5000 });
+  const poll = usePoll(
+    async (signal) => (await Promise.all([get<{ node: NodeSummary }>(`nodes/${id}`, { signal }), session.refreshTerm(signal)]))[0],
+    { interval: 5000 },
+  );
   const node = $derived(poll.data?.node);
 </script>
 
@@ -44,7 +48,8 @@
     {#if node.traffic_quota}
       {@const quota = node.traffic_quota}
       <Card title="转发流量" class="mt-4">
-        <p class="text-sm">已用 {gigabytes(quota.used)} · {quota.remaining === null ? '不限额' : `剩余 ${gigabytes(quota.remaining)}`}</p>
+        <p class="text-sm">{session.cycleEnd !== null ? '本期已用' : '已用'} {gigabytes(quota.used)} · {quota.remaining === null ? '不限额' : `剩余 ${gigabytes(quota.remaining)}`}</p>
+        {#if session.cycleEnd !== null}<p class="mt-1 text-xs text-fg-muted">{utc8DateTime(session.cycleEnd)}（UTC+8）重置，之后从零开始计算。</p>{/if}
         {#if quota.exhausted}<p class="mt-1 text-xs text-warn-text">此节点的流量额度已用完。</p>{/if}
       </Card>
     {/if}

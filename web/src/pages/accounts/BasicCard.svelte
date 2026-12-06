@@ -24,7 +24,7 @@
   };
   let { account, locked, commit, reload, dirty = $bindable(false) }: Props = $props();
 
-  const form = new FormState(['username', 'password', 'expires_at', 'max_configs']);
+  const form = new FormState(['username', 'password', 'note', 'expires_at', 'max_configs']);
   // `base` is the account as it was when the draft began.
   let base = $state.raw(untrack(() => account));
   let draft = $state(basicDraft(untrack(() => account)));
@@ -75,6 +75,11 @@
     <Field label="用户名" hint="1-32 位字母、数字或 _ . @ -" error={form.errors.username}>
       {#snippet children({ id, invalid })}
         <Input {id} {invalid} required maxlength={32} bind:value={draft.username} autocomplete="off" spellcheck={false} autocapitalize="off" />
+      {/snippet}
+    </Field>
+    <Field label="备注" optional hint="最长 64 个字符，只有管理员可见" error={form.errors.note}>
+      {#snippet children({ id, invalid })}
+        <Input {id} {invalid} maxlength={64} bind:value={draft.note} autocomplete="off" />
       {/snippet}
     </Field>
     <PasswordField bind:value={draft.password} bind:show={showPassword} label="重置密码" hint="留空时保留当前密码" error={form.errors.password} />

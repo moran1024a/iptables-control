@@ -133,7 +133,7 @@
                   {/if}
                   <p class="tabular text-xs {quota?.exhausted && !resetting ? 'text-warn-text' : 'text-fg-muted'}">
                     {#if resetting}保存时重置用量{:else}
-                      已用 {gigabytes(quota?.used ?? '0')}{quota?.limit_gb == null ? ' · 不限额' : ` / ${quota.limit_gb} GB`}{quota?.exhausted ? ' · 额度已用完' : ''}
+                      {account.cycle ? '本期已用' : '已用'} {gigabytes(quota?.used ?? '0')}{quota?.limit_gb == null ? ' · 不限额' : ` / ${quota.limit_gb} GB`}{quota?.exhausted ? ' · 额度已用完' : ''}
                     {/if}
                   </p>
                 {/if}

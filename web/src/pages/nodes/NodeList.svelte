@@ -6,7 +6,7 @@
   import Server from '@lucide/svelte/icons/server';
   import Tags from '@lucide/svelte/icons/tags';
   import { get } from '$lib/api';
-  import { matches } from '$lib/format';
+  import { matches, utc8DateTime } from '$lib/format';
   import { anyFilter, clearFilters, filtersFor } from '$lib/lists.svelte';
   import { usePoll } from '$lib/poll.svelte';
   import { router } from '$lib/router.svelte';
@@ -30,7 +30,10 @@
   import TagsManager from './TagsManager.svelte';
 
   let sorting = $state(false);
-  const list = usePoll((signal) => get<NodesList>('nodes', { signal }), { interval: 5000, paused: () => sorting });
+  const list = usePoll(
+    async (signal) => (await Promise.all([get<NodesList>('nodes', { signal }), session.admin || session.refreshTerm(signal)]))[0],
+    { interval: 5000, paused: () => sorting },
+  );
   const filters = filtersFor('nodes', { q: '', mode: '', status: '', group: '', tag: '' });
   const filtering = $derived(anyFilter(filters));
   const data = $derived(list.data);
@@ -47,13 +50,20 @@
   );
   const totals = $derived(Object.fromEntries((data?.groups ?? []).map((g) => [g.id, nodes.filter((n) => n.group_id === g.id).length])));
   const canSort = $derived(nodes.length > 1 || (data?.groups.length ?? 0) > 1);
+  // A sub-account sees its own term here, next to the quotas of its nodes.
+  const term = $derived(
+    [
+      session.expiresAt !== null && `账户 ${utc8DateTime(session.expiresAt)} 到期`,
+      session.cycleEnd !== null && `流量额度 ${utc8DateTime(session.cycleEnd)} 重置`,
+    ].filter(Boolean),
+  );
 
   let formOpen = $state(false);
   let tagsOpen = $state(false);
   let groupOpen = $state(false);
 </script>
 
-<Page title="节点" subtitle={session.admin ? "运行转发的服务器。入口和中转都在这里接入。" : undefined}>
+<Page title="节点" subtitle={session.admin ? "运行转发的服务器。入口和中转都在这里接入。" : term.length ? `${term.join(' · ')}（UTC+8）` : undefined}>
   {#snippet meta()}
     {#if nodes.length}
       <span class="tabular text-sm text-fg-subtle">{shown.length !== nodes.length ? `${shown.length} / ${nodes.length}` : nodes.length}</span>

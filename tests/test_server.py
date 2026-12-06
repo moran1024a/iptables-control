@@ -25,7 +25,13 @@ import settings
 import topology
 
 
+def strip_cycle_schema(c):
+    for column in ("note", "created_at", "last_login", "cycle_unit", "cycle_count", "cycle_anchor", "cycle_start"):
+        c.execute(f"ALTER TABLE accounts DROP COLUMN {column}")
+
+
 def strip_expiry_schema(c):
+    strip_cycle_schema(c)
     c.execute("ALTER TABLE accounts DROP COLUMN expiring")
     c.execute("ALTER TABLE accounts DROP COLUMN expires_at")
 

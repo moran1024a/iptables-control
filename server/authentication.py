@@ -158,6 +158,8 @@ def api_login(self, conn, body):
         if credentials(conn, username) != (account_id, stored, enabled):
             return self.send_json(401, {"error": "用户名或密码错误"})
         cookie = issue_session(self, conn, account_id)
+        if account_id is not None:
+            conn.execute("UPDATE accounts SET last_login=? WHERE id=?", (int(time.time()), account_id))
     self.cookies.append(cookie)
     self.send_json(200, {"must_change": account_id is None and database.setting(conn, "must_change") == "1"})
 

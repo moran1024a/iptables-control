@@ -1,7 +1,11 @@
 // Shapes of the panel API, transcribed from the server contract. Timestamps are epoch seconds unless noted.
 /* eslint-disable */
 
-export type Me = { username: string; version: string; must_change: boolean; admin: boolean };
+export type Me = {
+  username: string; version: string; must_change: boolean; admin: boolean;
+  expires_at: number | null;                 // the signed-in sub-account's expiry; null for the admin or no expiry
+  cycle_end: number | null;                  // next traffic reset of the signed-in sub-account; null for the admin or no cycle
+};
 
 export type Epoch = number;                         // seconds
 export type Group = { id: number; name: string; builtin: 0 | 1 };      // builtin group cannot be deleted
@@ -259,10 +263,12 @@ export interface Topology {
   warnings: { vertex: VertexId; message: string }[];   // vertices not on any entry->target path
 }
 export type ConfigState = 'pending' | 'preparing' | 'switching' | 'waiting' | 'error' | 'active' | 'deleting' | 'suspended'
-  | 'quota' | 'quota_cleaning' | 'quota_waiting';
+  | 'quota' | 'quota_cleaning' | 'quota_waiting' | 'paused';
 // pending: queued · preparing: downstream rules being installed · switching: entry rule being swapped ·
 // waiting: blocked on a node (offline, upgrading, manual sync…), `error` says why · error: needs user action / retry ·
-// active: applied; reported as 'error' ("路径节点异常或离线") when any hop node is error/offline/skew
+// active: applied; reported as 'error' ("路径节点异常或离线") when any hop node is error/offline/skew ·
+// paused: the owning sub-account is disabled or expired, `error` is "账户已停用" / "账户已到期" (or "等待节点确认清理后恢复" right after re-enable); rules withdrawn,
+// entry port kept, no connection, sync.retry false (not the same as failover phase 'paused')
 export type TopologyState = ConfigState;
 
 export interface ConfigView {
@@ -396,19 +402,30 @@ export interface AccountsList { accounts: Account[]; nodes: AccountNode[] }   //
 export interface Account {
   id: number; username: string; enabled: boolean;
   revision: number;                          // PATCH/DELETE and login-as must echo it; stale -> 409
+  note: string;                              // trimmed, <=64 chars, "" if none
   node_ids: number[]; hidden_node_ids: number[];   // granted nodes; granted nodes shown "仅中转"
   expires_at: Epoch | null;                  // null = no expiry
-  expiring: boolean;                         // being cleaned up (deleted or expired); read-only
+  expired: boolean;                          // expires_at <= now: paused (no login, subscriptions or forwarding), data kept, still editable
+  deleting: boolean;                         // being deleted, waiting for node cleanup; read-only
+  created_at: Epoch | null;                  // null for accounts created before 0.7.0-rc.3
+  last_login: Epoch | null;                  // last password sign-in of the account itself
+  cycle: Cycle | null;                       // traffic reset cycle; null = never reset automatically
+  cycle_start: Epoch | null; cycle_end: Epoch | null;   // current period [start, end), boundaries at 00:00 UTC+8
   cleanup_nodes: number;                     // nodes that still have to confirm rule removal
   config_count: number; max_configs: number | null;   // null = unlimited
-  traffic: Record<number, TrafficQuota>;     // by node id; may hold nodes no longer granted
+  traffic: Record<number, TrafficQuota>;     // by node id; may hold nodes no longer granted; with a cycle `used` is this period's
 }
+export type CycleUnit = 'day' | 'month' | 'quarter' | 'year';
+/** count 1..999; anchor "YYYY-MM-DD", a date in UTC+8 (year 2000..9999) from which the boundaries are counted. */
+export type Cycle = { unit: CycleUnit; count: number; anchor: string };
 export type AccountNode = { id: number; name: string; addr: string; mode: 'active' | 'passive' };
 /** POST accounts / PATCH accounts/{id}: omitted fields keep their value; PATCH requires `revision`. */
 export interface AccountSave {
-  username?: string; password?: string; enabled?: boolean;
+  username?: string; password?: string; enabled?: boolean; note?: string;
   node_ids?: number[]; hidden_node_ids?: number[];
-  expires_at?: Epoch | null; max_configs?: number | null;
+  expires_at?: Epoch | null;                 // validated (future or null) only when it changes
+  max_configs?: number | null;
+  cycle?: Cycle | null;                      // null = no reset; a change keeps this period's usage, new boundaries apply from the next reset
   node_limits?: { node_id: number; limit_gb: number | null; reset: boolean }[];   // granted active nodes only
   revision?: number;
 }

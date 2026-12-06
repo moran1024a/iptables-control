@@ -5,6 +5,7 @@ import json
 import logging
 from urllib.parse import parse_qs
 import re
+import accounts
 import authentication
 import database
 import errors
@@ -152,7 +153,8 @@ class Request:
                     return self.send_json(200, {})
                 if route == "me" and method == "GET":
                     result = dict(username=session.username, version=settings.VERSION,
-                                  must_change=session.must_change, admin=session.admin)
+                                  must_change=session.must_change, admin=session.admin,
+                                  **accounts.term(conn, session.account_id))
                 elif route == "account" and method == "POST":
                     return authentication.api_account(self, conn, body, session)
                 else:
