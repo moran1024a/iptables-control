@@ -261,6 +261,7 @@ ROUTES = _routes([
     ("groups", {"POST": "api_group_add"}),
     ("groups/{id}", {"PATCH": "api_group_edit", "DELETE": "api_group_del"}),
     ("tags", {"GET": "api_tags", "POST": "api_tag_save"}),
+    ("tags/order", {"POST": "api_tag_order"}),
     ("tags/{id}", {"PATCH": "api_tag_save", "DELETE": "api_tag_delete"}),
     ("settings", {"GET": "api_settings", "PATCH": "api_settings_save"}),
 ])

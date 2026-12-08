@@ -25,8 +25,15 @@ import settings
 import topology
 
 
+def strip_611_schema(c):
+    """Drop tag order and the solo retry marker, as a 0.7.1-rc.1 database had them."""
+    c.execute("ALTER TABLE tags DROP COLUMN sort")
+    c.execute("ALTER TABLE configurations DROP COLUMN solo")
+
+
 def strip_tunnel_schema(c):
     """Rebuild the 609 rules table and drop tunnels, as a 0.7.0 database had them."""
+    strip_611_schema(c)
     c.execute("DROP TABLE node_tunnels")
     c.execute("""CREATE TABLE rules_609 (
  id INTEGER PRIMARY KEY, configuration_id INTEGER NOT NULL REFERENCES configurations(id) ON DELETE CASCADE,

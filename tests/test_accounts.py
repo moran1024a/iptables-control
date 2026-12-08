@@ -102,6 +102,16 @@ class AccountTests(Fixture, unittest.TestCase):
         revision = self.db.execute("SELECT revision FROM accounts WHERE id=?", (ident,)).fetchone()[0]
         return self.call_api("PATCH", f"accounts/{ident}", self.admin, dict(revision=revision, **fields))
 
+    def test_child_sees_its_tags_in_the_admin_order_and_cannot_reorder(self):
+        shared, private = self.node("shared"), self.node("private")
+        ids = [self.call_api("POST", "tags", self.admin, dict(name=n))["id"] for n in ("a", "b", "c")]
+        self.call_api("PATCH", f"nodes/{shared}", self.admin, dict(tag_ids=[ids[0], ids[2]]))
+        self.call_api("PATCH", f"nodes/{private}", self.admin, dict(tag_ids=[ids[1]]))
+        self.call_api("POST", "tags/order", self.admin, dict(ids=[ids[2], ids[1], ids[0]]))
+        _, child = self.create("member", [shared])
+        self.assertEqual([t["id"] for t in self.call_api("GET", "tags", child)["tags"]], [ids[2], ids[0]])
+        self.call_api("POST", "tags/order", child, dict(ids=ids), expect=403)
+
     def test_admin_can_replace_only_current_session_with_scoped_child_session(self):
         shared, private = self.node("shared"), self.node("private")
         aid, existing = self.create("member", [shared])

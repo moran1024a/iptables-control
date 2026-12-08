@@ -54,7 +54,9 @@ class FormatTests(unittest.TestCase):
     def test_external_reality_ipv6_and_unknown_fields_are_preserved(self):
         node = proxy_formats.parse(reality_uri())
         with self.assertRaises(ValueError): target_config.import_uri(reality_uri())
-        with self.assertRaises(ValueError): proxy_formats.mihomo(node,'test')
+        proxy = proxy_formats.mihomo(node,'test')
+        self.assertEqual((proxy['network'], proxy['xhttp-opts'], proxy['client-fingerprint']),
+                         ('xhttp', {'path': '/my+path', 'mode': 'auto'}, 'firefox'))
         self.assertEqual(proxy_formats.parse(proxy_formats.share(node,'renamed'))['params'],node['params'])
         ipv6 = proxy_formats.parse('socks5://[2001:db8::1]:1080#IPv6')
         self.assertEqual(proxy_formats.mihomo(ipv6,'test')['server'],'2001:db8::1')
@@ -78,6 +80,67 @@ class FormatTests(unittest.TestCase):
                 proxy_formats.mihomo(proxy_formats.parse(uri),'test')
         node = proxy_formats.parse('hy2://p@example.com?pinSHA256='+'ab'*32)
         self.assertEqual(proxy_formats.mihomo(node,'test')['fingerprint'],'ab'*32)
+
+    def test_links_clash_imports_convert_and_transports_follow_the_xray_standard(self):
+        key = base64.urlsafe_b64encode(b'p' * 32).decode().rstrip('=')
+        convert = lambda uri: proxy_formats.mihomo(proxy_formats.parse(uri), 'test')
+        vmess = lambda **kw: 'vmess://' + base64.b64encode(json.dumps(dict(
+            dict(v='2', ps='VMess', add='vm.example.com', port='443', id=UUID, aid='0', tls='tls'), **kw)).encode()).decode()
+        # Default values, empty values and spiderX set nothing in Mihomo.
+        ss = convert(ss_uri().split('#')[0] + '?type=tcp&headerType=none&security=none&future=#SS')
+        self.assertEqual(convert(f'vless://{UUID}@w.example.com:443?security=tls&type=ws&path=%2Fw&extra=%7B%7D')['ws-opts'],
+                         {'path': '/w'})
+        self.assertNotIn('plugin', ss)
+        reality = convert(f'vless://{UUID}@r.example.com:443?encryption=none&security=reality&sni=s.example.com'
+                          f'&fp=chrome&pbk={key}&sid=aabb&spx=%2F&type=tcp&headerType=none&flow=xtls-rprx-vision#R')
+        self.assertEqual(reality['reality-opts'], {'public-key': key, 'short-id': 'aabb'})
+        self.assertNotIn('network', reality)
+        for uri in (f'vless://{UUID}@g.example.com:443?security=tls&type=grpc&authority=&serviceName=svc&mode=multi#G',
+                    vmess(net='grpc', type='gun', path='svc')):
+            with self.subTest(uri=uri[:30]):
+                self.assertEqual(convert(uri)['grpc-opts'], {'grpc-service-name': 'svc'})
+        # type=http is HTTP/2; headerType=http is HTTP/1.1 camouflage over TCP.
+        for uri in (f'vless://{UUID}@h.example.com:443?security=tls&type=http&host=a.example.com%2Cb.example.com&path=%2Fh2#H',
+                    vmess(net='h2', host='a.example.com,b.example.com', path='/h2')):
+            with self.subTest(uri=uri[:30]):
+                self.assertEqual({k: v for k, v in convert(uri).items() if k in ('network', 'h2-opts')},
+                                 {'network': 'h2', 'h2-opts': {'path': '/h2', 'host': ['a.example.com', 'b.example.com']}})
+        for uri in (f'vless://{UUID}@h.example.com:80?type=tcp&headerType=http&host=a.example.com&path=%2Fp#T',
+                    vmess(net='tcp', type='http', host='a.example.com', path='/p', tls='')):
+            with self.subTest(uri=uri[:30]):
+                self.assertEqual({k: v for k, v in convert(uri).items() if k in ('network', 'http-opts')},
+                                 {'network': 'http', 'http-opts': {'path': ['/p'], 'headers': {'Host': ['a.example.com']}}})
+        # What Mihomo would turn into a different, broken proxy still stops the conversion.
+        for uri in (ss_uri().split('#')[0] + '?type=ws&path=%2Fws',
+                    f'vless://{UUID}@h.example.com:80?type=http#cleartext-h2',
+                    'trojan://p@t.example.com:443?type=http#trojan-h2',
+                    f'vless://{UUID}@x.example.com:443?security=tls&type=xhttp&mode=stream-two',
+                    f'vless://{UUID}@x.example.com:443?security=tls&type=xhttp&extra=%5B%5D',
+                    'trojan://p@t.example.com:443?type=xhttp#trojan-xhttp', vmess(net='xhttp'),
+                    f'vless://{UUID}@g.example.com:443?security=tls&type=grpc&serviceName=svc&mode=stream-up',
+                    vmess(net='kcp', type='wechat-video')):
+            with self.subTest(uri=uri[:40]), self.assertRaises(ValueError):
+                convert(uri)
+
+    def test_xhttp_extra_converts_as_mihomo_reads_it(self):
+        extra = dict(headers={'X-A': '1'}, noGRPCHeader=True, xPaddingBytes='100-1000', scMaxEachPostBytes=500000,
+                     scMinPostsIntervalMs='10-50', sessionPlacement='query', sessionIDPlacement='header',
+                     scMaxBufferedPosts=30, xmux=dict(maxConcurrency='16-32', hKeepAlivePeriod=30, unknown=1),
+                     downloadSettings=dict(address='down.example.com', port=8443, security='reality',
+                                           realitySettings=dict(publicKey='pk', shortId='ab'),
+                                           tlsSettings=dict(serverName='d.example.com', fingerprint='chrome', alpn=['h2']),
+                                           xhttpSettings=dict(path='/down', extra=dict(xmux=dict(maxConnections=4)))))
+        proxy = proxy_formats.mihomo(proxy_formats.parse(
+            f'vless://{UUID}@x.example.com:443?security=tls&sni=x.example.com&type=xhttp&host=cdn.example.com&path=%2Fx'
+            f'&mode=packet-up&extra={quote(json.dumps(extra))}#X'), 'test')
+        self.assertEqual(proxy['xhttp-opts'], {
+            'path': '/x', 'host': 'cdn.example.com', 'mode': 'packet-up', 'headers': {'X-A': '1'}, 'no-grpc-header': True,
+            'x-padding-bytes': '100-1000', 'sc-max-each-post-bytes': '500000', 'sc-min-posts-interval-ms': '10-50',
+            'session-placement': 'header', 'reuse-settings': {'max-concurrency': '16-32', 'h-keep-alive-period': 30},
+            'download-settings': {'server': 'down.example.com', 'port': 8443, 'tls': True, 'servername': 'd.example.com',
+                                  'client-fingerprint': 'chrome', 'alpn': ['h2'],
+                                  'reality-opts': {'public-key': 'pk', 'short-id': 'ab'}, 'path': '/down',
+                                  'reuse-settings': {'max-connections': '4'}}})
 
     def test_encoded_credentials_and_malformed_vmess_types(self):
         for scheme in ('https','socks5'):

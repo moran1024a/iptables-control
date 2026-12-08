@@ -1,8 +1,11 @@
 <script lang="ts">
+  import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
+  import GripVertical from '@lucide/svelte/icons/grip-vertical';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
   import TagsIcon from '@lucide/svelte/icons/tags';
   import Trash2 from '@lucide/svelte/icons/trash-2';
+  import { flip } from 'svelte/animate';
   import { del, errorMessage, get, patch, post } from '$lib/api';
   import { confirm } from '$lib/confirm.svelte';
   import { FormState } from '$lib/form.svelte';
@@ -15,8 +18,9 @@
   import Input from '$ui/Input.svelte';
   import Spinner from '$ui/Spinner.svelte';
   import TagBadge from '$ui/TagBadge.svelte';
+  import { keyMove, move, startDrag } from '$ui/drag-sort';
 
-  /** `onchange` runs after any tag was created, edited or deleted. */
+  /** `onchange` runs after any tag was created, edited, deleted or reordered. */
   let { open = $bindable(false), onchange }: { open?: boolean; onchange: () => void } = $props();
 
   const DEFAULT_COLOR = '#3b82f6';
@@ -35,6 +39,11 @@
   let deleting = $state(0);
   const form = new FormState(['name', 'color']);
   const dirty = $derived(editing !== null && `${name}|${color}` !== start);
+  /** The order being arranged, null outside sort mode. */
+  let order = $state.raw<Tag[] | null>(null);
+  let dragging = $state<string | null>(null);
+  let savingOrder = $state(false);
+  const reordered = $derived(order !== null && order.some((tag, i) => tag.id !== tags[i]?.id));
 
   async function load() {
     loadError = '';
@@ -55,6 +64,7 @@
   $effect(() => {
     if (!open) return;
     editing = null;
+    order = null;
     form.clear();
     loading = true;
     void load();
@@ -92,6 +102,32 @@
     toast.ok('标签已保存');
     await load();
     onchange();
+  }
+
+  const reorder = (from: number, to: number) => {
+    if (order) order = move(order, from, to);
+  };
+  async function endSort(): Promise<boolean> {
+    if (savingOrder) return false;
+    if (reordered && !(await confirm({ title: '放弃未保存的排序？', body: '此次顺序调整将不会保存。', confirmLabel: '放弃', danger: true }))) return false;
+    order = null;
+    return true;
+  }
+  async function saveOrder() {
+    if (!order) return;
+    savingOrder = true;
+    try {
+      await post('tags/order', { ids: order.map((tag) => tag.id) });
+      tags = order;
+      order = null;
+      toast.ok('顺序已保存');
+      await load();
+      onchange();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      savingOrder = false;
+    }
   }
 
   async function remove(tag: Tag) {
@@ -151,9 +187,41 @@
   </form>
 {/snippet}
 
-<Dialog bind:open title="节点标签" description="标签用于在列表和链路中标记、筛选节点；在节点的编辑表单中分配。" beforeclose={async () => editing === null || (await leave())}>
+<Dialog
+  bind:open
+  title="节点标签"
+  description="标签用于在列表和链路中标记、筛选节点；在节点的编辑表单中分配。"
+  beforeclose={async () => (editing === null || (await leave())) && (order === null || (await endSort()))}
+>
   <div class="-mx-5 -my-4">
-    {#if loading && !tags.length}
+    {#if order}
+      <p class="px-5 pt-3 pb-2 text-xs text-fg-muted">拖动左侧手柄，或聚焦手柄后按 ↑ ↓ 调整顺序。节点列表、筛选和编辑表单都按此顺序显示标签。</p>
+      <ul class="divide-y border-t" data-sort-container inert={savingOrder}>
+        {#each order as tag, index (tag.id)}
+          <li
+            data-sort-item
+            data-sort-key="t{tag.id}"
+            animate:flip={{ duration: 160 }}
+            class="flex min-h-11 items-stretch bg-surface {dragging === 't' + tag.id ? 'relative z-10 bg-accent-soft' : ''}"
+          >
+            <button
+              type="button"
+              aria-label="移动 {tag.name}"
+              title="拖动排序，或聚焦后按 ↑ ↓"
+              onpointerdown={(event) => startDrag(event, 't' + tag.id, '[data-sort-item]', reorder, (key) => (dragging = key))}
+              onkeydown={(event) => keyMove(event, index, reorder)}
+              class="flex w-11 shrink-0 cursor-grab touch-none items-center justify-center pl-1 text-fg-subtle hover:text-fg active:cursor-grabbing"
+            >
+              <GripVertical class="size-4" />
+            </button>
+            <div class="flex min-w-0 flex-1 items-center gap-2 py-1.5 pr-5">
+              <TagBadge {tag} class="max-w-48" />
+              <span class="ml-auto shrink-0 text-xs text-fg-subtle">{usage[tag.id] ? `${usage[tag.id]} 个节点` : '未使用'}</span>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {:else if loading && !tags.length}
       <div class="flex justify-center py-12 text-fg-subtle"><Spinner class="size-5" /></div>
     {:else}
       {#if loadError}<div class="px-5 pt-4"><Alert tone="danger">{loadError}</Alert></div>{/if}
@@ -184,9 +252,17 @@
     {/if}
   </div>
   {#snippet footer()}
-    {#if tags.length && editing !== 0}
-      <Button class="mr-auto" onclick={() => switchTo(null)}><Plus />新建标签</Button>
+    {#if order}
+      <Button onclick={endSort} disabled={savingOrder}>取消</Button>
+      <Button variant="primary" loading={savingOrder} onclick={saveOrder}>完成</Button>
+    {:else}
+      {#if tags.length && editing !== 0}
+        <Button class="mr-auto" onclick={() => switchTo(null)}><Plus />新建标签</Button>
+      {/if}
+      {#if tags.length > 1 && editing === null}
+        <Button onclick={() => (order = tags)}><ArrowUpDown />排序</Button>
+      {/if}
+      <Button onclick={async () => (editing === null || (await leave())) && (open = false)}>关闭</Button>
     {/if}
-    <Button onclick={async () => (editing === null || (await leave())) && (open = false)}>关闭</Button>
   {/snippet}
 </Dialog>

@@ -1,4 +1,4 @@
-"""Shared node labels; never part of forwarding or ordering."""
+"""Shared node labels, in the admin's order; never part of forwarding or of node order."""
 
 import re
 import errors
@@ -6,14 +6,22 @@ import validation
 
 
 def catalog(c):
-    return [dict(r) for r in c.execute("SELECT * FROM tags ORDER BY id")]
+    return [dict(r) for r in c.execute("SELECT id,name,color FROM tags ORDER BY sort,id")]
 
 
 def listing(c, nid):
     return [dict(r) for r in c.execute(
-        "SELECT t.* FROM tags t JOIN node_tags n ON n.tag_id=t.id WHERE n.node_id=? ORDER BY t.id",
+        "SELECT t.id,t.name,t.color FROM tags t JOIN node_tags n ON n.tag_id=t.id WHERE n.node_id=? ORDER BY t.sort,t.id",
         (nid,),
     )]
+
+
+def order(c, ids):
+    """ids: every tag, in the new display order."""
+    if (not isinstance(ids, list) or any(type(i) is not int for i in ids)
+            or sorted(ids) != [r[0] for r in c.execute("SELECT id FROM tags ORDER BY id")]):
+        raise errors.UserError("标签已变化，请刷新后重试")
+    c.executemany("UPDATE tags SET sort=? WHERE id=?", [(i + 1, t) for i, t in enumerate(ids)])
 
 
 def assign(c, nid, ids):
@@ -39,5 +47,6 @@ def save(c, body, ident=None):
     if old:
         c.execute("UPDATE tags SET name=?,color=? WHERE id=?", (name, color.lower(), ident))
     else:
-        ident = c.execute("INSERT INTO tags(name,color) VALUES (?,?)", (name, color.lower())).lastrowid
+        ident = c.execute("INSERT INTO tags(name,color,sort) VALUES (?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM tags))",
+                          (name, color.lower())).lastrowid
     return {"id": ident}

@@ -8,6 +8,7 @@
   import { toast } from '$lib/toast.svelte';
   import type { Group } from '$lib/types';
   import Button from './Button.svelte';
+  import { keyMove, move, startDrag } from './drag-sort';
 
   type Props = {
     /** API kind: the order is saved with `POST <kind>/order`. */
@@ -39,12 +40,6 @@
     ),
   );
 
-  function move<V>(list: V[], from: number, to: number): V[] {
-    if (to < 0 || to >= list.length || from === to) return list;
-    const next = [...list];
-    next.splice(to, 0, next.splice(from, 1)[0]);
-    return next;
-  }
   function moveGroup(index: number, to: number) {
     sections = move(sections, index, to);
   }
@@ -54,43 +49,8 @@
     if (next !== section.items) sections = sections.map((s, i) => (i === sectionIndex ? { ...s, items: next } : s));
   }
 
-  /** Drag by the handle: the item swaps places whenever the pointer crosses a sibling's midpoint. */
-  function startDrag(event: PointerEvent, key: string, selector: string, reorder: (from: number, to: number) => void) {
-    if (event.button !== 0 && event.pointerType === 'mouse') return;
-    event.preventDefault();
-    const container = (event.currentTarget as HTMLElement).closest('[data-sort-container]') as HTMLElement;
-    dragging = key;
-    const onMove = (e: PointerEvent) => {
-      const siblings = [...container.querySelectorAll<HTMLElement>(`:scope > ${selector}`)];
-      const from = siblings.findIndex((el) => el.dataset.sortKey === key);
-      let to = siblings.findIndex((el) => {
-        const rect = el.getBoundingClientRect();
-        return e.clientY < rect.top + rect.height / 2;
-      });
-      to = to === -1 ? siblings.length - 1 : to > from ? to - 1 : to;
-      if (from !== -1 && to !== from) reorder(from, to);
-      if (e.clientY < 60) window.scrollBy(0, -12);
-      else if (e.clientY > window.innerHeight - 60) window.scrollBy(0, 12);
-    };
-    const onUp = () => {
-      dragging = null;
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-  }
-
-  function keyMove(event: KeyboardEvent, index: number, reorder: (from: number, to: number) => void) {
-    const step = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
-    if (!step) return;
-    event.preventDefault();
-    reorder(index, index + step);
-    const handle = event.currentTarget as HTMLElement;
-    requestAnimationFrame(() => handle.focus());
-  }
+  const drag = (event: PointerEvent, key: string, selector: string, reorder: (from: number, to: number) => void) =>
+    startDrag(event, key, selector, reorder, (k) => (dragging = k));
 
   async function save() {
     saving = true;
@@ -149,7 +109,7 @@
         <header class="flex h-10 items-center border-b bg-surface-2/70 pr-3">
           {@render handle(
             `移动分组 ${section.group.name}`,
-            (event) => startDrag(event, 'g' + section.group.id, '[data-sort-group]', moveGroup),
+            (event) => drag(event, 'g' + section.group.id, '[data-sort-group]', moveGroup),
             (event) => keyMove(event, sectionIndex, moveGroup),
           )}
           <span class="truncate text-[0.8667rem] font-semibold">{section.group.name}</span>
@@ -166,7 +126,7 @@
           >
             {@render handle(
               '移动此项',
-              (event) => startDrag(event, 'i' + item.id, '[data-sort-item]', (from, to) => moveItem(sectionIndex, from, to)),
+              (event) => drag(event, 'i' + item.id, '[data-sort-item]', (from, to) => moveItem(sectionIndex, from, to)),
               (event) => keyMove(event, index, (from, to) => moveItem(sectionIndex, from, to)),
             )}
             <div class="flex min-w-0 flex-1 items-center gap-2 py-1.5 pr-3">{@render row(item)}</div>

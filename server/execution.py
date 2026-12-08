@@ -1,6 +1,7 @@
 """Per-configuration two-phase execution. Saving topology never runs this code."""
 
 import asyncio
+import collections
 import copy
 import json
 import logging
@@ -109,7 +110,9 @@ def confirmed(c, nodes):
     return True
 
 
-def ready(c, nid, now, *, shared=False):
+def ready(c, nid, now, *, shared=False, settled=None):
+    """settled: the nodes in step at the start of this tick. Work started in the tick then
+    goes to a node together, while a change from an earlier tick still blocks it."""
     n = database.get_node(c, nid)
     if n["deleting"] or n["manual_required"]:
         raise errors.WaitingError(f"{n['name']} 等待本机确认")
@@ -122,7 +125,7 @@ def ready(c, nid, now, *, shared=False):
         raise errors.WaitingError(f"{n['name']} 等待清理旧配置")
     if kind == "active" and (n["last_seen"] is None or now - n["last_seen"] >= 30):
         raise errors.WaitingError(f"{n['name']} 离线，等待连接")
-    if n["applied_generation"] != n["desired_generation"]:
+    if nid not in settled if settled is not None else n["applied_generation"] != n["desired_generation"]:
         raise errors.WaitingError(f"{n['name']} 正在同步其他配置")
     if n["state"] == "error":
         detail = "节点异常" if shared else n["err"] or "节点异常"
@@ -301,7 +304,7 @@ def entry_spec(c, plan, target):
         return "!"  # Re-apply, so the configuration reports the problem.
 
 
-def make_rules(c, config, plan, now):
+def make_rules(c, config, plan, now, settled=None):
     plan = copy.deepcopy(plan)
     g, path = topology.wire_graph(plan["graph"], plan["graph_path"])
     by = {v["id"]: v for v in g["vertices"]}
@@ -310,15 +313,17 @@ def make_rules(c, config, plan, now):
     applied = json.loads(config["applied"]) if config["applied"] else None
     if applied:
         wanted.update(r["node_id"] for r in applied["rules"])
+    # Jobs sharing a node sync together, except one retried alone after a merged sync failed.
+    solo = bool(config.get("solo"))
     for row in c.execute("SELECT payload FROM jobs"):
         other = json.loads(row[0])
-        if wanted & {r["node_id"] for r in other["new"] + other["old"]}:
-            raise errors.WaitingError("共享节点正在同步其他配置")
+        if (solo or other.get("solo")) and wanted & {r["node_id"] for r in other["new"] + other["old"]}:
+            raise errors.WaitingError("合并同步失败，等待共享节点空闲后单独重试" if solo else "共享节点正在单独重试其他配置")
     target = target_addresses.resolve(c, plan)
     shared = database.group_owner(c, target["group_id"]) is not None
     if shared and target["host"] in target_addresses.protected_hosts(c):
         raise errors.UserError("目标 IP 已用于节点或服务端，请重新保存目标", "host")
-    nodes = [ready(c, by[i]["node_id"], now, shared=shared) for i in path[:-1]]
+    nodes = [ready(c, by[i]["node_id"], now, shared=shared, settled=settled) for i in path[:-1]]
     if tunnel:
         tunnels.ready(c, nodes[0])
         spec = tunnels.rule_spec(c, nodes[0], target)
@@ -384,7 +389,7 @@ def make_rules(c, config, plan, now):
     return plan, target, old, rules
 
 
-def queue(c, config, now):
+def queue(c, config, now, settled=None):
     if config["deleted"]:
         old = [
             dict(r)
@@ -450,7 +455,7 @@ def queue(c, config, now):
         return
     try:
         with database.atomic(c):
-            actual, target, old, new = make_rules(c, config, plan, now)
+            actual, target, old, new = make_rules(c, config, plan, now, settled)
             quotas.register_rules(c, config.get("account_id"), new)
             for r in new[1:]:
                 put_rule(c, config["id"], r, "stage")
@@ -462,11 +467,13 @@ def queue(c, config, now):
                 desired=config["desired"],
                 wait=sorted({r["node_id"] for r in new[1:]}),
             )
+            if config.get("solo"):
+                job["solo"] = True
             c.execute(
                 "INSERT INTO jobs VALUES (?,?,?,?)", (config["id"], "prepare", dump(job), now)
             )
             c.execute(
-                "UPDATE configurations SET state='preparing',error='' WHERE id=?",
+                "UPDATE configurations SET state='preparing',error='',solo=0 WHERE id=?",
                 (config["id"],),
             )
             event(c, config["id"], "准备下游规则")
@@ -489,11 +496,11 @@ def failed(c, nodes):
     )
 
 
-def sync_timed_out(c, nodes, started, now):
+def sync_timed_out(c, nodes, started, now, acked):
     """Only active, unconfirmed work expires; passive/manual waits stay explicit."""
     for nid in nodes:
         n = database.get_node(c, nid)
-        if n["desired_mode"] != "active" or n["manual_required"] or confirmed(c, [nid]):
+        if n["desired_mode"] != "active" or n["manual_required"] or nid in acked:
             continue
         if now - started >= ACTIVE_SYNC_TIMEOUT:
             return True
@@ -516,7 +523,15 @@ def start_rollback(c, ident, job, now):
     c.execute("UPDATE configurations SET state='waiting',error='等待入口回退确认' WHERE id=?", (ident,))
 
 
-def progress(c, config, row, now):
+def solo_retry(c, ident):
+    """After a merged sync failed, retry this configuration alone to find the one at fault."""
+    c.execute("UPDATE configurations SET state='pending',error='',solo=1 WHERE id=?", (ident,))
+    event(c, ident, "与其他配置合并同步失败，单独重试")
+
+
+def progress(c, config, row, now, acked, failing, waiters):
+    """acked, failing, waiters: the nodes confirmed and failed at the start of the tick, and
+    how many jobs waited on each, so one job's change in this tick does not hold up another."""
     ident = config["id"]
     phase = row["phase"]
     job = json.loads(row["payload"])
@@ -529,10 +544,16 @@ def progress(c, config, row, now):
         and ((target["host"], target["port"]) != (job["target"]["host"], job["target"]["port"])
              or entry_spec(c, desired, target) != job["new"][0].get("spec", ""))
     )
-    timed_out = sync_timed_out(c, job["wait"], row["started"], now)
-    if phase == "prepare" and (superseded or failed(c, job["wait"]) or timed_out):
+    timed_out = sync_timed_out(c, job["wait"], row["started"], now, acked)
+    broken = failing.intersection(job["wait"])
+    # A failure is only worth a retry alone if other jobs went out in the same sync.
+    merged = not job.get("solo") and any(waiters[nid] > 1 for nid in broken)
+    if phase == "prepare" and (superseded or broken or timed_out):
         retire(c, ident, job["new"][1:])
         c.execute("DELETE FROM jobs WHERE configuration_id=?", (ident,))
+        if merged and not superseded:
+            solo_retry(c, ident)
+            return
         c.execute(
             "UPDATE configurations SET state=?,error=? WHERE id=?",
             (
@@ -542,8 +563,10 @@ def progress(c, config, row, now):
             ),
         )
         return
-    if not confirmed(c, job["wait"]):
-        if phase == "commit" and (failed(c, job["wait"]) or timed_out):
+    if not all(nid in acked for nid in job["wait"]):
+        if phase == "commit" and (broken or timed_out):
+            if merged:
+                job["solo_retry"] = True
             start_rollback(c, ident, job, now)
             return
         if now - row["started"] >= 30:
@@ -556,6 +579,9 @@ def progress(c, config, row, now):
         retire(c, ident, job["new"])
         c.execute("DELETE FROM jobs WHERE configuration_id=?", (ident,))
         retry = superseded or job.get("quota_rollback")
+        if job.get("solo_retry") and not retry:
+            solo_retry(c, ident)
+            return
         c.execute(
             "UPDATE configurations SET state=?,error=? WHERE id=?",
             ("pending" if retry else "error", "" if retry else
@@ -599,6 +625,12 @@ def progress(c, config, row, now):
 
 def tick(c, now=None):
     now = int(time.time()) if now is None else now
+    # Nodes as they stood at the start of the tick; see ready() and progress().
+    settled = {r[0] for r in c.execute("SELECT id FROM nodes WHERE applied_generation=desired_generation")}
+    waiters = collections.Counter(nid for (payload,) in c.execute("SELECT payload FROM jobs")
+                                  for nid in json.loads(payload)["wait"])
+    acked = {nid for nid in waiters if confirmed(c, [nid])}
+    failing = {nid for nid in waiters if failed(c, [nid])}
     changed = quotas.reset_cycles(c, now)
     for r in c.execute("SELECT * FROM retirements").fetchall():
         if (
@@ -617,7 +649,8 @@ def tick(c, now=None):
     for config in [
         dict(r) for r in c.execute(
             "SELECT f.*,t.suspended,g.account_id FROM configurations f "
-            "JOIN topologies t ON t.id=f.topology_id JOIN item_groups g ON g.id=t.group_id ORDER BY f.id"
+            # A configuration due to retry alone goes first, before others take its nodes again.
+            "JOIN topologies t ON t.id=f.topology_id JOIN item_groups g ON g.id=t.group_id ORDER BY f.solo DESC,f.id"
         ).fetchall()
     ]:
         before = node_sync.mutation_snapshot(c)
@@ -629,9 +662,9 @@ def tick(c, now=None):
             changed = node_sync.finish_mutation(c, before) or changed
             continue
         if job:
-            progress(c, config, job, now)
+            progress(c, config, job, now, acked, failing, waiters)
         else:
-            queue(c, config, now)
+            queue(c, config, now, settled)
         changed = node_sync.finish_mutation(c, before) or changed
         if (
             config["deleted"]

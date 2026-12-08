@@ -8,8 +8,10 @@ import time
 import lifecycle
 
 TIMEOUT = 30
-INTERVAL = 10
-ATTEMPTS = 3
+# A lost datagram costs one interval. The node ignores repeats while it syncs that request,
+# and a repeat after a sync that died restarts it.
+INTERVAL = 3
+ATTEMPTS = TIMEOUT // INTERVAL
 
 
 def eligible(node):
@@ -27,11 +29,14 @@ def queue(conn, node, now=None):
         conn.execute("DELETE FROM wake_jobs WHERE node_id=?", (node["id"],))
         return
     now = int(time.time()) if now is None else now
+    old = conn.execute("SELECT state,started FROM wake_jobs WHERE node_id=?", (node["id"],)).fetchone()
     conn.execute(
         "INSERT OR REPLACE INTO wake_jobs(node_id,generation,token,started) VALUES (?,?,?,?)",
         (node["id"], node["desired_generation"], secrets.token_hex(16), now),
     )
-    lifecycle.add_event(conn, node["id"], "已安排远程唤醒，30 秒内等待同步确认", now)
+    # Configurations changed together re-arm the same wake-up; log it once.
+    if not (old and old["state"] == "waiting" and old["started"] == now):
+        lifecycle.add_event(conn, node["id"], "已安排远程唤醒，30 秒内等待同步确认", now)
 
 
 def summary(conn, node):

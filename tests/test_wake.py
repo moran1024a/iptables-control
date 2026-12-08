@@ -66,16 +66,14 @@ class WakeTests(Fixture, unittest.TestCase):
         self.call('api_node_edit', {'wake_enabled': False}, nid)
         self.assertIsNone(wake.summary(self.db, database.get_node(self.db, nid)))
 
-    def test_three_attempts_timeout_survives_restart_new_change_rearms(self):
+    def test_attempts_every_three_seconds_timeout_survives_restart_new_change_rearms(self):
         nid, config = self.setup_passive()
         job = self.enable(nid)
         monitor = wake.Monitor(types.SimpleNamespace())
         start = job['started']
         with self.db:
-            self.assertEqual(len(monitor.due(self.db, start)), 1)
-            self.assertEqual(monitor.due(self.db, start+9), [])
-            self.assertEqual(len(monitor.due(self.db, start+10)), 1)
-            self.assertEqual(len(monitor.due(self.db, start+20)), 1)
+            sent = [second for second in range(30) if monitor.due(self.db, start + second)]
+            self.assertEqual(sent, list(range(0, 30, 3)))
             self.assertEqual(monitor.due(self.db, start+30), [])
         node = database.get_node(self.db, nid)
         self.assertEqual(wake.summary(self.db, node)['state'], 'timeout')
@@ -86,6 +84,26 @@ class WakeTests(Fixture, unittest.TestCase):
         self.assertEqual(wake.summary(self.db, node)['state'], 'timeout')
         self.remove_config(config)
         self.assertEqual(wake.summary(self.db, node)['state'], 'waiting')
+
+    def test_rearming_in_one_second_logs_once_and_drops_a_stale_start_time(self):
+        nid, _ = self.setup_passive()
+        self.enable(nid)
+        count = lambda: self.db.execute("SELECT COUNT(*) FROM events WHERE node_id=? AND text LIKE '已安排远程唤醒%'",
+                                        (nid,)).fetchone()[0]
+        before = count()
+        with self.db:
+            for _ in range(3):
+                wake.queue(self.db, database.get_node(self.db, nid), 1000)
+        self.assertEqual(count(), before + 1)
+        with self.db:
+            wake.queue(self.db, database.get_node(self.db, nid))
+        operation = self.begin_wake(nid)
+        with self.db:
+            node_sync.retry_nodes(self.db, [nid])
+        self.assertEqual(self.ack(nid, operation, source='wake'), 'changed')
+        text = self.db.execute("SELECT text FROM events WHERE node_id=? AND text LIKE '远程唤醒同步%' ORDER BY id DESC",
+                               (nid,)).fetchone()[0]
+        self.assertRegex(text, r'^远程唤醒同步：已应用旧快照，仍有新变更（应用 \d+ 秒）$')
 
     def test_only_authorized_wake_can_fetch_no_mode_confirmation_or_upgrade(self):
         nid, _ = self.setup_passive()
@@ -108,6 +126,9 @@ class WakeTests(Fixture, unittest.TestCase):
         before = self.db.execute('SELECT SUM(manual_count) FROM windows WHERE node_id=?', (nid,)).fetchone()[0]
         self.assertEqual(self.ack(nid, operation, source='wake'), 'confirmed')
         self.assertEqual(self.ack(nid, operation, source='wake'), 'confirmed')
+        text = self.db.execute("SELECT text FROM events WHERE node_id=? AND text LIKE '远程唤醒同步%' ORDER BY id DESC",
+                               (nid,)).fetchone()[0]
+        self.assertRegex(text, r'^远程唤醒同步：确认成功（唤醒后 \d+ 秒开始，应用 \d+ 秒）$')
         node = database.get_node(self.db, nid)
         self.assertEqual(node_state.node_status(self.db, node, int(time.time())), 'synced')
         self.assertEqual(wake.summary(self.db, node)['state'], 'confirmed')

@@ -8,6 +8,8 @@ import node_state
 import settings
 import wake
 
+OP_TTL = 600
+
 
 def mutation_snapshot(conn):
     """Each node's identity row, owned rule keys, retired ports and tunnel, in four queries.
@@ -176,11 +178,20 @@ def receipt(conn, node, fields, op, want, now):
             "runtime_state='unknown',runtime_error='',runtime_at=0 WHERE id=?",
             (op["hash"], op["mode"], op["generation"], now, node["id"]),
         )
+    timing = ""
+    if source == "wake":
+        # Where a slow wake-up spends its time: reaching the node, or applying the rules.
+        # A newer change re-arms the wake-up and loses when this one was sent.
+        begun = op["expires"] - OP_TTL
+        job = conn.execute("SELECT started,generation FROM wake_jobs WHERE node_id=?", (node["id"],)).fetchone()
+        start = (f"唤醒后 {max(0, begun - job['started'])} 秒开始，"
+                 if job and job["generation"] == op["generation"] else "")
+        timing = f"（{start}应用 {max(0, now - begun)} 秒）"
     lifecycle.add_event(
         conn,
         node["id"],
         {"manual": "手动", "auto": "自动", "wake": "远程唤醒"}[source] + "同步："
-        + {"confirmed": "确认成功", "changed": "已应用旧快照，仍有新变更", "failed": "失败：" + err}[result],
+        + {"confirmed": "确认成功", "changed": "已应用旧快照，仍有新变更", "failed": "失败：" + err}[result] + timing,
         now,
     )
     wake.receipt(conn, node, op["generation"], result, err)
@@ -241,7 +252,7 @@ def offer(conn, node, fields, op, lines, want, now):
             "mode": node["desired_mode"],
             "hash": want,
             "rules": "\n".join(lines),
-            "expires": now + 600,
+            "expires": now + OP_TTL,
         }
         conn.execute(
             "INSERT OR REPLACE INTO sync_ops(node_id,op,source,generation,mode,hash,rules,expires) VALUES (?,?,?,?,?,?,?,?)",

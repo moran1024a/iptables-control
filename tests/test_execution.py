@@ -289,7 +289,7 @@ class ExecutionTests(Fixture, unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT payload FROM jobs").fetchone()[0], job)
         self.settle()
 
-    def test_shared_nodes_serialized_but_offline_other_path_does_not_block(self):
+    def test_offline_node_holds_back_only_its_own_configuration(self):
         a, b, c, d = [self.node(x) for x in "ABCD"]
         self.ready(a, b, c, d)
         one = self.save(self.graph([a, b]))
@@ -428,3 +428,90 @@ class ExecutionTests(Fixture, unittest.TestCase):
         self.ack(b)
         self.tick()
         self.assertFalse(self.db.execute("SELECT 1 FROM configurations").fetchone())
+
+
+class BatchTests(Fixture, unittest.TestCase):
+    def configs(self, *paths):
+        idents = [self.save(self.graph(path, self.target(host=f"198.51.100.{i + 1}"))) for i, path in enumerate(paths)]
+        return [configurations.members(self.db, ident)[0]["id"] for ident in idents]
+
+    def run_syncs(self, ok=lambda nid: True, rounds=30):
+        """Tick, then answer every node with a pending change; returns how many syncs it took."""
+        syncs = 0
+        for _ in range(rounds):
+            self.tick()
+            pending = [r[0] for r in self.db.execute("SELECT id FROM nodes WHERE applied_generation!=desired_generation")]
+            for nid in pending:
+                self.ack(nid, ok(nid))
+            syncs += len(pending)
+            if not pending and not self.db.execute(
+                    "SELECT 1 FROM configurations WHERE state NOT IN ('active','error')").fetchone():
+                return syncs
+        raise AssertionError([dict(r) for r in self.db.execute("SELECT id,state,error FROM configurations")])
+
+    def states(self, ids):
+        return [self.db.execute("SELECT state FROM configurations WHERE id=?", (i,)).fetchone()[0] for i in ids]
+
+    def test_configurations_sharing_nodes_sync_together(self):
+        a, b = self.node("入口"), self.node("中转")
+        self.ready(a, b)
+        ids = self.configs([a, b], [a, b], [a, b])
+        self.tick()
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 3)
+        # One sync of the relay prepares all three, one of the entry switches all three.
+        self.assertEqual(self.run_syncs(), 2)
+        self.assertEqual(self.states(ids), ["active"] * 3)
+        # A change still unconfirmed from an earlier tick holds new work back.
+        with self.db:
+            self.db.execute("UPDATE nodes SET desired_generation=desired_generation+1 WHERE id=?", (a,))
+        more = self.configs([a])[0]
+        self.tick()
+        self.assertEqual(self.states([more]), ["waiting"])
+        self.ack(a)
+        self.assertEqual(self.run_syncs(), 1)
+        self.assertEqual(self.states([more]), ["active"])
+
+    def test_failed_merged_sync_retries_each_configuration_alone(self):
+        a = self.node()
+        self.ready(a)
+        ids = self.configs([a], [a], [a])
+        culprit = ids[1]
+        bad = lambda nid: not self.db.execute(
+            "SELECT 1 FROM rules WHERE node_id=? AND configuration_id=?", (nid, culprit)).fetchone()
+        self.run_syncs(ok=bad)
+        self.assertEqual(self.states(ids), ["active", "error", "active"])
+        events = {i: [r[0] for r in self.db.execute(
+            "SELECT message FROM configuration_events WHERE configuration_id=?", (i,))] for i in ids}
+        self.assertTrue(all("与其他配置合并同步失败，单独重试" in events[i] for i in ids))
+        self.assertEqual(self.db.execute("SELECT SUM(solo) FROM configurations").fetchone()[0], 0)
+        self.assertIn("入口更新失败", self.db.execute("SELECT error FROM configurations WHERE id=?", (culprit,)).fetchone()[0])
+
+    def test_a_solo_retry_starts_before_lower_ids_take_its_node(self):
+        a = self.node()
+        self.ready(a)
+        first, solo = self.configs([a], [a])
+        with self.db:
+            self.db.execute("UPDATE configurations SET solo=1 WHERE id=?", (solo,))
+        self.tick()
+        self.assertEqual([r[0] for r in self.db.execute("SELECT configuration_id FROM jobs")], [solo])
+        self.assertEqual(self.db.execute("SELECT error FROM configurations WHERE id=?", (first,)).fetchone()[0],
+                         "共享节点正在单独重试其他配置")
+        self.run_syncs()
+        self.assertEqual(self.states([first, solo]), ["active", "active"])
+
+    def test_failed_merged_preparation_retries_alone_and_a_lone_failure_is_final(self):
+        a, b = self.node("入口"), self.node("中转")
+        self.ready(a, b)
+        ids = self.configs([a, b], [a, b])
+        culprit = ids[0]
+        bad = lambda nid: nid != b or not self.db.execute(
+            "SELECT 1 FROM rules WHERE node_id=? AND configuration_id=?", (nid, culprit)).fetchone()
+        self.run_syncs(ok=bad)
+        self.assertEqual(self.states(ids), ["error", "active"])
+        self.assertIn("下游准备失败", self.db.execute("SELECT error FROM configurations WHERE id=?", (culprit,)).fetchone()[0])
+        # Alone from the start, a failure is final at once.
+        lone = self.configs([b, a])[0]
+        self.tick()
+        self.ack(a, False)
+        self.tick()
+        self.assertEqual(self.states([lone]), ["error"])

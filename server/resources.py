@@ -566,11 +566,15 @@ class Resources:
         allowed = database.allowed_nodes(conn, self.account_id)
         if allowed is None:
             return {"tags": node_tags.catalog(conn)}
-        tags = {tag["id"]: tag for nid in allowed for tag in node_tags.listing(conn, nid)}
-        return {"tags": [tags[i] for i in sorted(tags)]}
+        used = {tag["id"] for nid in allowed for tag in node_tags.listing(conn, nid)}
+        return {"tags": [tag for tag in node_tags.catalog(conn) if tag["id"] in used]}
 
     def api_tag_save(self, conn, body, ident=None):
         return node_tags.save(conn, body, ident)
+
+    def api_tag_order(self, conn, body):
+        node_tags.order(conn, body.get("ids"))
+        return {}
 
     def api_tag_delete(self, conn, body, ident):
         conn.execute("DELETE FROM tags WHERE id=?", (ident,))

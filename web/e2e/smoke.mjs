@@ -100,6 +100,24 @@ try {
   assert((await page.getByRole('link', { name: /香港入口/ }).count()) === 0, 'search filters the node list');
   await page.getByRole('button', { name: '清除', exact: true }).click();
 
+  step = 'tag order';
+  await page.getByRole('button', { name: '标签', exact: true }).click();
+  const tagDialog = page.getByRole('dialog', { name: '节点标签' });
+  await tagDialog.getByRole('button', { name: '排序' }).click();
+  await tagDialog.getByRole('button', { name: '移动 HK' }).focus();
+  for (let i = 0; i < 2; i++) {
+    await page.keyboard.press('ArrowDown');
+    // The handle moves with its row and takes the focus back on the next frame.
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '移动 HK');
+  }
+  await tagDialog.getByRole('button', { name: '完成' }).click();
+  await tagDialog.getByRole('button', { name: '排序' }).waitFor();
+  const tagOrder = await tagDialog.locator('li').allInnerTexts();
+  assert(/^JP/.test(tagOrder[0]) && /^高优先级/.test(tagOrder[1]) && /^HK/.test(tagOrder[2]), `tags reordered: ${JSON.stringify(tagOrder)}`);
+  await tagDialog.getByRole('button', { name: '关闭' }).last().click();
+  const hkRow = (await page.getByRole('link', { name: /香港入口/ }).innerText()).replace(/\s+/g, ' ');
+  assert(hkRow.indexOf('高优先级') < hkRow.indexOf('HK'), `node row follows the tag order: ${hkRow}`);
+
   step = 'create node';
   await page.getByRole('button', { name: '新增节点' }).click();
   const nodeDialog = page.getByRole('dialog', { name: '新增节点' });

@@ -1,9 +1,11 @@
 import unittest
-from test_server import Fixture
+from test_server import Fixture, strip_611_schema
 import configurations
 import database
 import errors
+import migrations
 import node_tags
+import settings
 
 
 class NodeTagTests(Fixture, unittest.TestCase):
@@ -62,3 +64,29 @@ class NodeTagTests(Fixture, unittest.TestCase):
         self.assertEqual([g['id'] for g in resources['node_groups']], [group, default])
         self.assertEqual([n['id'] for n in resources['nodes']], [c, a, b])
         self.assertEqual(resources['nodes'][1]['tags'][0]['id'], tag)
+
+
+class TagOrderTests(Fixture, unittest.TestCase):
+    def test_tags_follow_the_saved_order_and_new_tags_go_last(self):
+        a = self.node()
+        one, two, three = [self.call('api_tag_save', dict(name=n))['id'] for n in ('一', '二', '三')]
+        for ids in ([three, one], [three, one, two, two], [three, one, 999], [three, one, True], None):
+            with self.subTest(ids=ids), self.assertRaises(errors.UserError):
+                self.call('api_tag_order', dict(ids=ids))
+        self.call('api_tag_order', dict(ids=[three, one, two]))
+        four = self.call('api_tag_save', dict(name='四'))['id']
+        self.call('api_node_edit', dict(tag_ids=[four, two, one]), a)
+        self.assertEqual([t['id'] for t in self.call('api_tags')['tags']], [three, one, two, four])
+        self.assertEqual([t['id'] for t in self.call('api_node_get', {}, a)['node']['tags']], [one, two, four])
+        self.assertEqual(set(self.call('api_tags')['tags'][0]), {'id', 'name', 'color'})
+
+    def test_upgrade_keeps_the_creation_order(self):
+        ids = [self.call('api_tag_save', dict(name=n))['id'] for n in ('b', 'a', 'c')]
+        with self.db:
+            strip_611_schema(self.db)
+            self.db.execute("PRAGMA user_version=610")
+        self.db.close()
+        self.db = migrations.init_db()
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], settings.DATABASE_VERSION)
+        self.assertEqual([t['id'] for t in node_tags.catalog(self.db)], ids)
+        self.assertEqual(self.call('api_tag_save', dict(name='d'))['id'], node_tags.catalog(self.db)[-1]['id'])

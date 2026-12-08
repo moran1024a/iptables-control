@@ -159,6 +159,14 @@ def upgrade_610(conn):
     conn.execute("CREATE UNIQUE INDEX rules_port ON rules(node_id,port) WHERE kind='kernel'")
 
 
+def upgrade_611(conn):
+    # Tags keep their creation order until the admin reorders them.
+    conn.execute("ALTER TABLE tags ADD COLUMN sort INTEGER NOT NULL DEFAULT 0")
+    conn.execute("UPDATE tags SET sort=id")
+    # 1: the next job runs alone, after a sync it shared with other configurations failed.
+    conn.execute("ALTER TABLE configurations ADD COLUMN solo INTEGER NOT NULL DEFAULT 0")
+
+
 # user_version -> (backup suffix, step to the next version). 603 is 0.6.0.
 UPGRADES = {
     603: (".pre-0.6.4.bak", upgrade_604),
@@ -168,4 +176,5 @@ UPGRADES = {
     607: (".pre-608.bak", upgrade_608),
     608: (".pre-609.bak", upgrade_609),
     609: (".pre-610.bak", upgrade_610),
+    610: (".pre-611.bak", upgrade_611),
 }

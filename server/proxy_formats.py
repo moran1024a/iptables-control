@@ -218,14 +218,19 @@ def link_error(node):
     return ""
 
 
+# Values that set nothing: panels export them and Mihomo ignores them.
+UNSET = {"type": ("tcp", "raw"), "headerType": ("none",), "security": ("none",)}
+
+
 def allowed(q, keys):
-    unknown = set(q) - set(keys)
+    unknown = sorted(k for k in set(q) - set(keys) if q[k] not in ("", None, *UNSET.get(k, ())))
     if unknown:
         raise ValueError("Mihomo 暂不支持转换参数：" + ", ".join(sorted(unknown)))
 
 
 TLS_KEYS = {"sni", "peer", "alpn", "fp", "insecure", "allowInsecure", "allow_insecure", "skip-cert-verify"}
-STREAM_KEYS = {"type", "host", "path", "serviceName", "headerType"}
+# Xray applies "extra" to xhttp only.
+STREAM_KEYS = {"type", "host", "path", "serviceName", "headerType", "mode", "extra"}
 
 
 def tls_options(out, q, node, enabled, fingerprint=True):
@@ -248,14 +253,113 @@ def tls_options(out, q, node, enabled, fingerprint=True):
         out["client-fingerprint"] = q["fp"]
 
 
+XHTTP_MODES = ("auto", "packet-up", "stream-up", "stream-one")
+# Xray's xhttp "extra" as Mihomo reads it from a share link (v1.19.22 and later). Like Mihomo,
+# ignore other keys; they only matter to the server. Sizes may be ranges such as "500000-1000000".
+XHTTP_EXTRA = {
+    "headers": "headers", "noGRPCHeader": "no-grpc-header", "xPaddingObfsMode": "x-padding-obfs-mode",
+    "xPaddingBytes": "x-padding-bytes", "xPaddingKey": "x-padding-key", "xPaddingHeader": "x-padding-header",
+    "xPaddingPlacement": "x-padding-placement", "xPaddingMethod": "x-padding-method",
+    "uplinkHTTPMethod": "uplink-http-method", "sessionIDPlacement": "session-placement",
+    "sessionPlacement": "session-placement", "sessionIDKey": "session-key", "sessionKey": "session-key",
+    "sessionIDTable": "session-table", "sessionIDLength": "session-length", "seqPlacement": "seq-placement",
+    "seqKey": "seq-key", "uplinkDataPlacement": "uplink-data-placement", "uplinkDataKey": "uplink-data-key",
+    "uplinkChunkSize": "uplink-chunk-size", "scMaxEachPostBytes": "sc-max-each-post-bytes",
+    "scMinPostsIntervalMs": "sc-min-posts-interval-ms",
+}
+XMUX = {"maxConnections": "max-connections", "maxConcurrency": "max-concurrency", "cMaxReuseTimes": "c-max-reuse-times",
+        "hMaxRequestTimes": "h-max-request-times", "hMaxReusableSecs": "h-max-reusable-secs",
+        "hKeepAlivePeriod": "h-keep-alive-period"}
+
+
+def xhttp_value(key, value):
+    """An extra value in Mihomo's type, or None to leave it unset."""
+    if key in ("noGRPCHeader", "xPaddingObfsMode"):
+        return value if isinstance(value, bool) and (value or key == "xPaddingObfsMode") else None
+    if key in ("headers",):
+        return value if isinstance(value, dict) and value and all(isinstance(v, str) for v in value.values()) else None
+    if key == "hKeepAlivePeriod":
+        return value if type(value) is int else None
+    return str(value) if type(value) is int or isinstance(value, str) and value else None
+
+
+def xhttp_settings(source, mapping):
+    out = {}
+    for key, name in mapping.items():
+        value = xhttp_value(key, source.get(key))
+        if value is not None:
+            out.setdefault(name, value)
+    return out
+
+
+def xhttp_options(q):
+    try:
+        extra = json.loads(q.get("extra") or "{}")
+    except ValueError:
+        extra = None
+    if not isinstance(extra, dict):
+        raise ValueError("无效的 xhttp extra 参数")
+    opts = {k: q[k] for k in ("path", "host") if q.get(k)}
+    mode = q.get("mode") or extra.get("mode")
+    if mode:
+        if mode not in XHTTP_MODES:
+            raise ValueError("Mihomo 暂不支持此 xhttp 模式")
+        opts["mode"] = mode
+    opts.update(xhttp_settings(extra, XHTTP_EXTRA))
+    if isinstance(extra.get("xmux"), dict) and xhttp_settings(extra["xmux"], XMUX):
+        opts["reuse-settings"] = xhttp_settings(extra["xmux"], XMUX)
+    d = extra.get("downloadSettings")
+    if isinstance(d, dict):
+        # A separate downlink, which may use another address, port and TLS identity.
+        ds = {}
+        if isinstance(d.get("address"), str) and d["address"]:
+            ds["server"] = d["address"]
+        if type(d.get("port")) is int:
+            ds["port"] = d["port"]
+        security = str(d.get("security") or "").lower()
+        if security in ("tls", "reality"):
+            ds["tls"] = True
+            t = d.get("tlsSettings") if isinstance(d.get("tlsSettings"), dict) else {}
+            for key, name in (("serverName", "servername"), ("fingerprint", "client-fingerprint")):
+                if isinstance(t.get(key), str) and t[key]:
+                    ds[name] = t[key]
+            if isinstance(t.get("alpn"), list) and [a for a in t["alpn"] if isinstance(a, str)]:
+                ds["alpn"] = [a for a in t["alpn"] if isinstance(a, str)]
+            if t.get("allowInsecure") is True:
+                ds["skip-cert-verify"] = True
+            r = d.get("realitySettings") if security == "reality" and isinstance(d.get("realitySettings"), dict) else {}
+            reality = {name: r[key] for key, name in (("publicKey", "public-key"), ("shortId", "short-id"))
+                       if isinstance(r.get(key), str) and r[key]}
+            if reality:
+                ds["reality-opts"] = reality
+        x = d.get("xhttpSettings") if isinstance(d.get("xhttpSettings"), dict) else {}
+        ds.update({k: x[k] for k in ("path", "host") if isinstance(x.get(k), str) and x[k]})
+        ds.update(xhttp_settings(x, {"headers": "headers"}))
+        xmux = x["extra"].get("xmux") if isinstance(x.get("extra"), dict) else None
+        if isinstance(xmux, dict) and xhttp_settings(xmux, XMUX):
+            ds["reuse-settings"] = xhttp_settings(xmux, XMUX)
+        if ds:
+            opts["download-settings"] = ds
+    return opts
+
+
 def stream_options(out, q):
-    network = q.get("type") or "tcp"
-    if network == "raw":
-        network = "tcp"
-    if network not in ("tcp", "ws", "grpc", "http", "h2", "httpupgrade") or q.get("headerType", "none") not in ("", "none"):
+    network, header = q.get("type") or "tcp", q.get("headerType") or "none"
+    if header not in ("none", "http") or header == "http" and network not in ("tcp", "raw"):
         raise ValueError("Mihomo 暂不支持转换此传输方式")
+    # In Xray share links type=http is HTTP/2; headerType=http is HTTP/1.1 camouflage over TCP.
+    network = "http" if header == "http" else {"raw": "tcp", "http": "h2"}.get(network, network)
+    if network not in ("tcp", "ws", "grpc", "httpupgrade") + (() if out["type"] == "trojan" else ("http", "h2")) + (
+            ("xhttp",) if out["type"] == "vless" else ()):
+        raise ValueError("Mihomo 暂不支持转换此传输方式")
+    # gRPC multi mode is a client-side choice; servers also accept Mihomo's gun mode.
+    if q.get("mode") and not (network == "grpc" and q["mode"] in ("gun", "multi") or network == "xhttp"):
+        raise ValueError("Mihomo 暂不支持转换此传输方式")
+    if network == "h2" and not out["tls"]:
+        raise ValueError("HTTP/2 传输需要 TLS")
     if network == "tcp" and any(q.get(k) for k in ("host", "path", "serviceName")):
         raise ValueError("TCP 传输含有无法转换的伪装参数")
+    hosts = [h for h in q.get("host", "").split(",") if h]
     if network in ("ws", "httpupgrade"):
         out["network"] = "ws"
         opts = {"path": q.get("path") or "/"}
@@ -268,10 +372,18 @@ def stream_options(out, q):
         if q.get("host") or q.get("path"):
             raise ValueError("暂不支持转换 gRPC authority/path，请使用 serviceName")
         out.update(network="grpc", **{"grpc-opts": {"grpc-service-name": q.get("serviceName", "")}})
-    elif network in ("http", "h2"):
-        out["network"] = network
-        out[network + "-opts"] = ({"path": [q.get("path") or "/"], "headers": {"Host": q.get("host", "").split(",")}}
-                                  if network == "http" else {"path": q.get("path") or "/", "host": q.get("host", "").split(",")})
+    elif network == "http":
+        opts = {"path": [q.get("path") or "/"]}
+        if hosts:
+            opts["headers"] = {"Host": hosts}
+        out.update(network="http", **{"http-opts": opts})
+    elif network == "h2":
+        opts = {"path": q.get("path") or "/"}
+        if hosts:
+            opts["host"] = hosts
+        out.update(network="h2", **{"h2-opts": opts})
+    elif network == "xhttp":
+        out.update(network="xhttp", **{"xhttp-opts": xhttp_options(q)})
 
 
 def mihomo(node, name):
@@ -304,8 +416,9 @@ def mihomo(node, name):
         q.update({k:str(v[k]) for k in ("sni", "alpn", "fp", "insecure", "host", "path") if v.get(k) not in ("", None) and k in v})
         if q["type"] == "grpc":
             q["serviceName"] = q.pop("path", "")
+        # v2rayN keeps the TCP camouflage, or the gRPC mode, in "type".
         if v.get("type") not in (None, "", "none"):
-            raise ValueError("暂不支持转换此 VMess 传输模式")
+            q["mode" if q["type"] == "grpc" else "headerType"] = v["type"]
         out.update(alterId=number(v.get("aid", 0), 0), cipher=v.get("scy") or "auto")
         if out['cipher'] not in ('auto','aes-128-gcm','chacha20-poly1305','none','zero'):
             raise ValueError('Mihomo 暂不支持此 VMess 加密方式')
@@ -331,10 +444,9 @@ def mihomo(node, name):
         tls_options(out, q, node, security != "none")
         if security == "reality":
             out["reality-opts"] = {"public-key":q["pbk"], "short-id":q.get("sid", "")}
+            # spiderX only shapes what the client fetches after a failed Reality check; Mihomo has none.
             out.setdefault("client-fingerprint", "chrome")
-            if q.get("spx"):
-                raise ValueError("Mihomo 暂不支持转换 spiderX")
-        elif any(q.get(k) for k in ("pbk", "sid", "spx")):
+        elif any(q.get(k) for k in ("pbk", "sid")):
             raise ValueError("Reality 参数需要启用 Reality")
         stream_options(out, q)
         return out
