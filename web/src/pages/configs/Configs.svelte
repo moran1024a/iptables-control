@@ -1,5 +1,6 @@
 <script lang="ts">
   import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ClipboardPaste from '@lucide/svelte/icons/clipboard-paste';
   import FolderPlus from '@lucide/svelte/icons/folder-plus';
   import Link2 from '@lucide/svelte/icons/link-2';
@@ -8,7 +9,7 @@
   import { del, errorMessage, get } from '$lib/api';
   import { confirm } from '$lib/confirm.svelte';
   import { matches } from '$lib/format';
-  import { anyFilter, clearFilters, filtersFor } from '$lib/lists.svelte';
+  import { anyFilter, clearFilters, collapsed, filtersFor } from '$lib/lists.svelte';
   import { usePoll } from '$lib/poll.svelte';
   import { href } from '$lib/router.svelte';
   import { linkStateGroup } from '$lib/status';
@@ -53,6 +54,8 @@
   const shownCount = $derived(shownGenerated.length + shownExternal.length);
   const externalTotals = $derived(Object.fromEntries(externalGroups.map((g) => [g.id, external.filter((c) => c.group_id === g.id).length])));
   const canSort = $derived(external.length > 1 || externalGroups.length > 1);
+  // The whole 外部导入 section folds; saved with the group folds. Filtering opens it, as it does groups.
+  const externalShown = $derived(filtering || !collapsed.has('configs-external', 0));
 
   const candidates = $derived(new Map<string, SubscriptionCandidate>((subscriptions.data?.configs ?? []).map((item) => [configKey(item), item])));
   const usedBy = $derived.by(() => {
@@ -107,9 +110,17 @@
   }
 </script>
 
-{#snippet heading(title: string, count: number, total: number, note: string)}
+{#snippet heading(title: string, count: number, total: number, note: string, toggle: (() => void) | null = null, open = true)}
   <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-1">
-    <h2 class="text-[0.8667rem] font-semibold">{title}</h2>
+    <h2 class="text-[0.8667rem] font-semibold">
+      {#if toggle}
+        <button type="button" aria-expanded={open} disabled={filtering} onclick={toggle} class="-ml-1 inline-flex items-center gap-1 disabled:cursor-default">
+          <ChevronDown class="size-4 shrink-0 text-fg-subtle transition-transform {open ? '' : '-rotate-90'}" />{title}
+        </button>
+      {:else}
+        {title}
+      {/if}
+    </h2>
     <span class="tabular text-xs text-fg-subtle">{count !== total ? `${count} / ${total}` : total}</span>
     <span class="text-xs text-fg-muted">{note}</span>
   </div>
@@ -237,26 +248,35 @@
     {/if}
     {#if !filtering || shownExternal.length}
       <section class="flex flex-col gap-2" aria-label="外部导入的配置">
-        {@render heading('外部导入', shownExternal.length, external.length, '导入的分享链接，不经过面板的节点，只用于统一放进订阅。')}
-        {#if external.length || externalGroups.length > 1}
-          <GroupedList
-            kind="external_configurations"
-            label="外部配置"
-            groups={externalGroups}
-            items={shownExternal}
-            totals={externalTotals}
-            {filtering}
-            onchange={list.refresh}
-          >
-            {#snippet row(config)}
-              <ConfigRow {config} candidate={candidates.get(configKey(config))} usedBy={usedBy.get(configKey(config))} onedit={edit} ondelete={remove} />
-            {/snippet}
-          </GroupedList>
-        {:else}
-          <p class="rounded-lg border border-dashed bg-surface px-4 py-4 text-center text-[0.8667rem] text-fg-muted">
-            还没有外部配置。
-            <button type="button" class="font-medium text-accent-text hover:underline" onclick={importNew}>导入一条分享链接</button>
-          </p>
+        {@render heading(
+          '外部导入',
+          shownExternal.length,
+          external.length,
+          '导入的分享链接，不经过面板的节点，只用于统一放进订阅。',
+          () => collapsed.toggle('configs-external', 0),
+          externalShown,
+        )}
+        {#if externalShown}
+          {#if external.length || externalGroups.length > 1}
+            <GroupedList
+              kind="external_configurations"
+              label="外部配置"
+              groups={externalGroups}
+              items={shownExternal}
+              totals={externalTotals}
+              {filtering}
+              onchange={list.refresh}
+            >
+              {#snippet row(config)}
+                <ConfigRow {config} candidate={candidates.get(configKey(config))} usedBy={usedBy.get(configKey(config))} onedit={edit} ondelete={remove} />
+              {/snippet}
+            </GroupedList>
+          {:else}
+            <p class="rounded-lg border border-dashed bg-surface px-4 py-4 text-center text-[0.8667rem] text-fg-muted">
+              还没有外部配置。
+              <button type="button" class="font-medium text-accent-text hover:underline" onclick={importNew}>导入一条分享链接</button>
+            </p>
+          {/if}
         {/if}
       </section>
     {/if}

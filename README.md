@@ -4,7 +4,7 @@
 
 **当前版本为 0.7.0**，支持子账户（到期、流量额度与重置周期）、可视化拓扑、多入口与多目标、权重灾备、订阅、7 天网络质量图和链路诊断。主动节点使用 Go + nftables，被动节点使用 Bash + iptables。
 
-**测试版：0.7.1-rc.2** 已发布。0.7.1 新增[隧道转发](#隧道转发)：主动节点可运行 Xray，作为 CDN 回源的链路入口。rc.2 起，共用节点的配置合并同步，被动远程唤醒更快，节点标签可排序，Mihomo 订阅转换也有修正。只需更新服务端，开启自动更新的主动节点会自行升级；被动 Agent、管理器、唤醒组件和单机脚本不变。数据库升级到 611 后，回退须恢复升级前备份。详见 [Releases](https://github.com/moran1024a/iptables-control/releases) 和[更新记录](CHANGELOG.md)。下文命令仍使用正式版 0.7.0。
+**测试版：0.7.1-rc.3** 已发布。0.7.1 新增[隧道转发](#隧道转发)：主动节点可运行 Xray，作为 CDN 回源的链路入口。rc.2 起，共用节点的配置合并同步，被动远程唤醒更快，节点标签可排序，Mihomo 订阅转换也有修正；rc.3 起，隧道 VMess 链接固定使用 aes-128-gcm 加密，兼容 sing-box。只需更新服务端，开启自动更新的主动节点会自行升级；被动 Agent、管理器、唤醒组件和单机脚本不变。数据库升级到 611 后，回退须恢复升级前备份。详见 [Releases](https://github.com/moran1024a/iptables-control/releases) 和[更新记录](CHANGELOG.md)。下文命令仍使用正式版 0.7.0。
 
 [下载版本](https://github.com/moran1024a/iptables-control/releases) · [更新记录](CHANGELOG.md) · [问题反馈](https://github.com/moran1024a/iptables-control/issues)
 

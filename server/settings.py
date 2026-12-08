@@ -3,7 +3,7 @@
 import json
 import os
 
-VERSION = "0.7.1-rc.2"
+VERSION = "0.7.1-rc.3"
 DATABASE_VERSION = 611
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(BASE_DIR, "components.json")) as _f:

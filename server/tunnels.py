@@ -447,7 +447,7 @@ def connection(c, node_id, configuration_id, name):
     sni = s["sni"] or s["domain"]
     if s["protocol"] == "vmess":
         raw = dict(v="2", ps=name, add=s["domain"], port=str(s["client_port"]), id=credential, aid="0",
-                   scy="auto", net=s["transport"], type="none", path=s["path"],
+                   scy="aes-128-gcm", net=s["transport"], type="none", path=s["path"],
                    tls="tls" if s["client_tls"] else "")
         if s["transport"] != "grpc":
             raw["host"] = host_header
