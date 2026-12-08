@@ -1,11 +1,21 @@
 import { describe, expect, it } from 'vitest';
+import type { TunnelSettings } from '$lib/types';
+import { dateTime } from '$lib/format';
 import {
   autofillDevices,
+  certExpiry,
   formatQueryResult,
   initialRows,
   installCommand,
+  LISTEN_CUSTOM,
+  listenChoices,
   recentHistory,
+  rulePort,
   syncUrl,
+  tunnelBody,
+  tunnelDraft,
+  tunnelErrors,
+  tunnelState,
   usableIPv4,
   usedPercent,
   validateRows,
@@ -84,5 +94,67 @@ describe('query result', () => {
     expect(text).toContain('可达 (reachable): true');
     expect(text).toContain('── DNS (dns) ──\nnameserver 1.1.1.1\nnameserver 8.8.8.8');
     expect(text).toContain('"dst": "default"');
+  });
+});
+
+describe('tunnel', () => {
+  const node = {
+    addr: 'hk.example.com',
+    addresses: [
+      { id: 'main', primary: true, name: '', host: 'hk.example.com', local: '', device: '', gateway: '' },
+      { id: 'b', primary: false, name: '电信', host: '192.0.2.9', local: '10.0.0.9', device: 'eth1', gateway: '' },
+      { id: 'c', primary: false, name: '', host: '192.0.2.10', local: '', device: '', gateway: '' },
+    ],
+  };
+  const saved: TunnelSettings = {
+    protocol: 'vless', transport: 'ws', listen: '2001:db8::1', port: 10050, path: '/abc', origin: 'https', cert: 'pem',
+    cert_pem: 'CERT', key_pem: '', has_key: true, egress: 'b', domain: 'cdn.example.com', client_port: 8443, client_tls: true, sni: '', host: 'h.example.com',
+  };
+
+  it('labels tunnel rules and states', () => {
+    expect(rulePort({ kind: 'tunnel', port: 0 })).toBe('隧道');
+    expect(rulePort({ kind: 'kernel', port: 10001 })).toBe('10001');
+    expect(tunnelState({ current: false, at: null }).label).toBe('等待节点上报');
+    expect(tunnelState({ state: 'error', current: true, at: 1 })).toEqual({ label: '异常', tone: 'danger' });
+    expect(certExpiry('2027-01-15T08:00:00Z')).toBe(dateTime(Date.UTC(2027, 0, 15, 8) / 1000));
+    expect(certExpiry(undefined)).toBe('');
+    expect(certExpiry('soon')).toBe('soon');
+  });
+
+  it('offers all addresses, the IPs of the node and a typed IP', () => {
+    expect(listenChoices(node).map((o) => o.value)).toEqual(['', '10.0.0.9', '192.0.2.10', LISTEN_CUSTOM]);
+    expect(listenChoices(node)[1].label).toBe('10.0.0.9 · 电信');
+  });
+
+  it('starts from defaults or the saved settings', () => {
+    expect(tunnelDraft(node)).toMatchObject({ protocol: 'vmess', transport: 'ws', origin: 'http', listen: '', port: '', egress: '@auto', domain: 'hk.example.com', client_port: '443', client_tls: true });
+    const draft = tunnelDraft(node, saved);
+    expect(draft).toMatchObject({ listen: LISTEN_CUSTOM, listen_custom: '2001:db8::1', port: '10050', cert: 'pem', key_pem: '', client_port: '8443' });
+    expect(tunnelDraft(node, { ...saved, listen: '192.0.2.10' })).toMatchObject({ listen: '192.0.2.10', listen_custom: '' });
+  });
+
+  it('checks ports, the typed IP and the pasted certificate', () => {
+    const draft = { ...tunnelDraft(node), port: '70000', client_port: 'x', listen: LISTEN_CUSTOM, origin: 'https' as const, cert: 'pem' as const };
+    expect(Object.keys(tunnelErrors(draft, false)).sort()).toEqual(['cert_pem', 'client_port', 'key_pem', 'listen', 'port']);
+    // An edit may leave the key blank to keep the saved one.
+    expect(tunnelErrors({ ...tunnelDraft(node, saved) }, true)).toEqual({});
+    expect(tunnelErrors({ ...tunnelDraft(node, saved) }, false)).toEqual({ key_pem: '请粘贴 PEM 格式的私钥内容' });
+  });
+
+  it('builds the request body', () => {
+    const fresh = tunnelBody(tunnelDraft(node));
+    expect(fresh).toEqual({
+      protocol: 'vmess', transport: 'ws', origin: 'http', listen: '', port: '', path: '', egress: '@auto',
+      domain: 'hk.example.com', client_port: 443, client_tls: true, sni: '', host: '',
+    });
+    const edited = tunnelBody({ ...tunnelDraft(node, saved), port: ' 10060 ', client_port: '' }, saved);
+    expect(edited).toMatchObject({ listen: '2001:db8::1', port: 10060, path: '/abc', client_port: 443, cert: 'pem', cert_pem: 'CERT' });
+    expect('key_pem' in edited).toBe(false);
+    expect(tunnelBody({ ...tunnelDraft(node, saved), key_pem: 'KEY' }, saved).key_pem).toBe('KEY');
+    expect('cert' in tunnelBody({ ...tunnelDraft(node, saved), origin: 'http' }, saved)).toBe(false);
+    // A WS path is no gRPC serviceName: switching kinds asks for a new one unless the user typed one.
+    expect(tunnelBody({ ...tunnelDraft(node, saved), transport: 'grpc' }, saved).path).toBe('');
+    expect(tunnelBody({ ...tunnelDraft(node, saved), transport: 'grpc', path: 'svc' }, saved).path).toBe('svc');
+    expect(tunnelBody({ ...tunnelDraft(node, saved), transport: 'httpupgrade' }, saved).path).toBe('/abc');
   });
 });

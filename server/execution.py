@@ -16,6 +16,7 @@ import accounts
 import settings
 import topology
 import target_addresses
+import tunnels
 import validation
 
 ACTIVE_SYNC_TIMEOUT = 300
@@ -40,13 +41,13 @@ def runtime_plan(config):
 def applied_rules_present(c, config):
     if not config["applied"]:
         return False
-    fields = ("id", "node_id", "port", "host", "tport", "route")
+    fields = ("id", "node_id", "port", "host", "tport", "route", "kind", "spec")
     actual = {
         tuple(r[k] for k in fields)
         for r in c.execute("SELECT * FROM rules WHERE configuration_id=?", (config["id"],))
     }
     return all(
-        tuple(r.get(k, "") for k in fields) in actual
+        tuple(r.get(k, "kernel" if k == "kind" else "") for k in fields) in actual
         for r in json.loads(config["applied"])["rules"]
     )
 
@@ -76,6 +77,10 @@ def operational(plan):
     result = []
     for i, vid in enumerate(path[:-1]):
         v = by[vid]
+        if i == 0 and v.get("forward") == "tunnel":
+            # The tunnel's own listen and egress settings travel in the node's spec.
+            result.append((v["node_id"], "tunnel", None))
+            continue
         incoming = (
             v.get("address") if i == 0 else g["bindings"][path[i - 1] + "/" + vid]["to"][vid]
         )
@@ -128,7 +133,8 @@ def ready(c, nid, now, *, shared=False):
 def put_rule(c, ident, r, phase):
     c.execute("DELETE FROM retired_traffic_rules WHERE rule_id=?", (r["id"],))
     c.execute(
-        "INSERT INTO rules VALUES (?,?,?,?,?,?,?,?)",
+        "INSERT INTO rules(id,configuration_id,phase,node_id,port,host,tport,route,kind,spec) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?)",
         (
             r["id"],
             ident,
@@ -138,6 +144,8 @@ def put_rule(c, ident, r, phase):
             r["host"],
             r["tport"],
             r.get("route", ""),
+            r.get("kind", "kernel"),
+            r.get("spec", ""),
         ),
     )
 
@@ -151,6 +159,10 @@ def remove_rule(c, rule):
 def retire(c, ident, rules):
     for r in rules:
         remove_rule(c, r)
+        if r.get("kind") == "tunnel":
+            # No port to hold back; deletion still waits for the node to confirm removal.
+            c.execute("INSERT OR IGNORE INTO retirements VALUES (?,?,0)", (ident, r["node_id"]))
+            continue
         # A reused ingress port still belongs to the replacement rule.
         if c.execute(
             "SELECT 1 FROM rules WHERE node_id=? AND port=?", (r["node_id"], r["port"])
@@ -279,10 +291,21 @@ def forget_node(c, nid):
     c.execute("DELETE FROM retirements WHERE node_id=?", (nid,))
 
 
+def entry_spec(c, plan, target):
+    """The outbound the entry rule should carry; "" for a kernel entry."""
+    if not plan or not topology.tunnel_entry(plan):
+        return ""
+    try:
+        return tunnels.rule_spec(c, database.get_node(c, plan["entry"]), target)
+    except errors.UserError:
+        return "!"  # Re-apply, so the configuration reports the problem.
+
+
 def make_rules(c, config, plan, now):
     plan = copy.deepcopy(plan)
     g, path = topology.wire_graph(plan["graph"], plan["graph_path"])
     by = {v["id"]: v for v in g["vertices"]}
+    tunnel = topology.tunnel_entry(plan)
     wanted = {by[i]["node_id"] for i in path[:-1]}
     applied = json.loads(config["applied"]) if config["applied"] else None
     if applied:
@@ -296,9 +319,12 @@ def make_rules(c, config, plan, now):
     if shared and target["host"] in target_addresses.protected_hosts(c):
         raise errors.UserError("目标 IP 已用于节点或服务端，请重新保存目标", "host")
     nodes = [ready(c, by[i]["node_id"], now, shared=shared) for i in path[:-1]]
+    if tunnel:
+        tunnels.ready(c, nodes[0])
+        spec = tunnels.rule_spec(c, nodes[0], target)
     for vid in path[:-1]:
         out = g["bindings"][vid + "/" + path[path.index(vid) + 1]]["from"][vid]
-        if out == "@auto":
+        if out == "@auto" or tunnel and vid == path[0]:
             continue
         n = by[vid]["node_id"]
         snapshot = node_addresses.network(c, n)
@@ -317,7 +343,13 @@ def make_rules(c, config, plan, now):
     old = applied["rules"] if applied else []
     rules = []
     for i, n in enumerate(nodes):
-        existing = old[0] if i == 0 and old and old[0]["node_id"] == n["id"] else None
+        if i == 0 and tunnel:
+            rid = int(database.setting(c, "next_hop_id"))
+            database.set_setting(c, "next_hop_id", str(rid + 1))
+            rules.append(dict(id=rid, node_id=n["id"], port=0, route="", kind="tunnel", spec=spec))
+            continue
+        existing = (old[0] if i == 0 and old and old[0]["node_id"] == n["id"]
+                    and old[0].get("kind", "kernel") == "kernel" else None)
         port = (
             (plan.get("port") or (existing["port"] if existing else None)) if i == 0 else None
         )
@@ -348,7 +380,7 @@ def make_rules(c, config, plan, now):
             host=plan["hop_addresses"][i + 1] if i + 1 < len(rules) else target["host"],
             tport=rules[i + 1]["port"] if i + 1 < len(rules) else target["port"],
         )
-    plan["port"] = rules[0]["port"]
+    plan["port"] = None if tunnel else rules[0]["port"]
     return plan, target, old, rules
 
 
@@ -389,6 +421,8 @@ def queue(c, config, now):
         and operational(comparison) in (operational(current), operational(previous_intent))
         and (target["host"], target["port"])
         == (applied_target(c, config)["host"], applied_target(c, config)["port"])
+        and entry_spec(c, plan, target)
+        == json.loads(config["applied"])["rules"][0].get("spec", "")
     ):
         applied = json.loads(config["applied"])
         # Reflect presentation/vertex changes while preserving the confirmed wire settings.
@@ -492,7 +526,8 @@ def progress(c, config, row, now):
         config["deleted"]
         or operational(desired) != operational(json.loads(job["desired"]))
         or target
-        and (target["host"], target["port"]) != (job["target"]["host"], job["target"]["port"])
+        and ((target["host"], target["port"]) != (job["target"]["host"], job["target"]["port"])
+             or entry_spec(c, desired, target) != job["new"][0].get("spec", ""))
     )
     timed_out = sync_timed_out(c, job["wait"], row["started"], now)
     if phase == "prepare" and (superseded or failed(c, job["wait"]) or timed_out):

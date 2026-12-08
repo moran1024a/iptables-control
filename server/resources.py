@@ -24,6 +24,7 @@ import settings
 import subscriptions
 import target_config
 import target_addresses
+import tunnels
 import validation
 import wake
 
@@ -231,7 +232,8 @@ class Resources:
                 "group": group["name"],
                 "agent_update": update,
             },
-            "rules": rules,
+            "rules": [{k: v for k, v in r.items() if k != "spec"} for r in rules],
+            "tunnel": tunnels.view(conn, n),
             "configs": [
                 dict(id=r["configuration_id"], name=r["configuration_name"]) for r in rules
             ],
@@ -277,7 +279,8 @@ class Resources:
         outside = [
             r
             for r in conn.execute(
-                "SELECT c.name AS remark, r.port FROM rules r JOIN configurations c ON c.id=r.configuration_id WHERE r.node_id=? ORDER BY r.port",
+                "SELECT c.name AS remark, r.port FROM rules r JOIN configurations c ON c.id=r.configuration_id "
+                "WHERE r.node_id=? AND r.kind='kernel' ORDER BY r.port",
                 (node_id,),
             )
             if not validation.in_ports(r["port"], ranges)
@@ -293,6 +296,11 @@ class Resources:
                 f"以下转发使用的端口不在新的允许范围内：{used}。请先修改这些转发。", "ports"
             )
         mode = body.get("desired_mode", n["desired_mode"])
+        tunnel_port = tunnels.port(conn, node_id)
+        if tunnel_port and not validation.in_ports(tunnel_port, ranges):
+            raise errors.UserError(f"隧道转发端口 {tunnel_port} 不在新的允许范围内，请先修改隧道端口", "ports")
+        if tunnel_port and mode != "active":
+            raise errors.UserError("节点启用了隧道转发，请先停用后再切换为被动模式", "desired_mode")
         extra_ports = [
             p for p in forwarding.reserved(conn, node_id) if not validation.in_ports(p, ranges)
         ]
@@ -330,6 +338,23 @@ class Resources:
         return {
             "upstream": node_state.upstream_nodes(conn, node_id) if addr != n["addr"] else [],
         }
+
+    @node_sync.track_mutation
+    def api_node_tunnel_save(self, conn, body, node_id):
+        return tunnels.save(conn, database.get_node(conn, node_id), body)
+
+    @node_sync.track_mutation
+    def api_node_tunnel_rotate(self, conn, body, node_id):
+        n = database.get_node(conn, node_id)
+        result = tunnels.rotate(conn, n)
+        lifecycle.add_event(conn, node_id, "重置隧道转发的连接凭据")
+        return result
+
+    @node_sync.track_mutation
+    def api_node_tunnel_delete(self, conn, body, node_id):
+        tunnels.disable(conn, database.get_node(conn, node_id))
+        lifecycle.add_event(conn, node_id, "停用隧道转发")
+        return {"enabled": False}
 
     @node_sync.track_mutation
     def api_node_rekey(self, conn, body, node_id):

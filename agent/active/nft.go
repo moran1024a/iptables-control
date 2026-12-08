@@ -416,7 +416,8 @@ func flowKey(r Rule) Rule {
 	return Rule{Route: r.Route, ID: r.ID, Protocol: r.Protocol, Port: r.Port, IP: r.IP, TargetPort: r.TargetPort}
 }
 func sameConfig(a, b Config) bool {
-	return a.Generation == b.Generation && a.Hash == b.Hash && a.Epoch == b.Epoch && slices.Equal(a.Rules, b.Rules) && slices.Equal(a.Retired, b.Retired)
+	return a.Generation == b.Generation && a.Hash == b.Hash && a.Epoch == b.Epoch && slices.Equal(a.Rules, b.Rules) && slices.Equal(a.Retired, b.Retired) &&
+		a.Tunnel == b.Tunnel && slices.Equal(a.Users, b.Users) // Users carry resolved next-hop addresses.
 }
 func neededCounters(c Config) map[string]bool {
 	needed := map[string]bool{}
@@ -483,6 +484,8 @@ func (a *Agent) applyContext(ctx context.Context, c Config) error {
 	defer func() { a.prepareCtx = nil }()
 	// Resolution must not overwrite the currently applied addresses or query snapshots.
 	c.Rules = append([]Rule(nil), c.Rules...)
+	c.Users = append([]Rule(nil), c.Users...)
+	splitUsers(&c)
 	if e := validateConfig(c); e != nil {
 		return e
 	}
@@ -492,7 +495,13 @@ func (a *Agent) applyContext(ctx context.Context, c Config) error {
 	if e := prepareIngress(&c); e != nil {
 		return e
 	}
-	return a.lockedContext(ctx, func() error { return a.applyLocked(ctx, c) })
+	return a.lockedContext(ctx, func() error {
+		if e := a.applyLocked(ctx, c); e != nil {
+			return e
+		}
+		// The kernel part is committed; Xray follows the committed configuration.
+		return a.applyTunnel(ctx)
+	})
 }
 
 // applyLocked checks, commits and verifies a configuration under the rule lock.
@@ -723,7 +732,8 @@ func (a *Agent) deleteUnusedCounters(c Config, doc M) error {
 		return e
 	}
 	for _, u := range a.usage {
-		if !needed[counterName(Rule{ID: u.RuleID}, u.Protocol, "up", u.KernelEpoch)] {
+		// Xray's counters are not nftables objects.
+		if !strings.HasPrefix(u.KernelEpoch, "x") && !needed[counterName(Rule{ID: u.RuleID}, u.Protocol, "up", u.KernelEpoch)] {
 			u.Active = false
 		}
 	}
@@ -835,6 +845,9 @@ func (a *Agent) heldPorts() []int {
 func (a *Agent) clear() error {
 	defer func() { a.kernelSnapshot = nil }()
 	return a.locked(func() error {
+		if e := a.removeTunnel(); e != nil {
+			return e
+		}
 		state, exists, e := a.nftState()
 		if e != nil {
 			return e
@@ -892,7 +905,7 @@ func (a *Agent) resolveCached(c *Config) error {
 	if !a.offline {
 		return a.resolve(c)
 	}
-	for _, r := range c.Rules {
+	for _, r := range append(append([]Rule{}, c.Rules...), c.Users...) {
 		if ip := net.ParseIP(r.IP); ip == nil || ip.To4() == nil {
 			return errors.New("缺少可用的离线地址缓存")
 		}

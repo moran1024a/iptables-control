@@ -53,6 +53,8 @@ export const edgeKey = (a: VertexId, b: VertexId) => `${a}/${b}` as EdgeKey;
 export const vertexOf = (g: Graph, id: VertexId | null | undefined) => (id ? g.vertices.find((v) => v.id === id) : undefined);
 export const nodeOf = (v: Vertex | undefined, cat: Catalog) => (v?.node_id != null ? cat.nodes.get(v.node_id) : undefined);
 export const targetOf = (v: Vertex | undefined, cat: Catalog) => (v?.target_id != null ? cat.targets.get(v.target_id) : undefined);
+/** An entry that forwards through its node's Xray tunnel instead of the kernel. */
+export const tunnelEntry = (v: Vertex | undefined) => v?.kind === 'entry' && v.forward === 'tunnel';
 
 /** Edges without duplicates, in first-seen order. */
 export function connections(g: Graph): Edge[] {

@@ -14,7 +14,7 @@
   import { toast } from '$lib/toast.svelte';
   import { addVertex, connect, freePosition, insertDirect, moveVertex, newVertexId, outgoing, receiveAddress, removeEdge, removeVertex, setEntryAddress } from '$lib/topology/edit';
   import { amend, createHistory, record, redo, undo, type History } from '$lib/topology/history';
-  import { addressesOf, boxesOf, catalogOf, emptyGraph, portAddress, portPoint, vertexName, vertexOf, worldOf, type Edge, type Point } from '$lib/topology/model';
+  import { addressesOf, boxesOf, catalogOf, emptyGraph, portAddress, portPoint, tunnelEntry, vertexName, vertexOf, worldOf, type Edge, type Point } from '$lib/topology/model';
   import { arrowHead, elbow, routeConnections } from '$lib/topology/routing';
   import { geometrySignature, stableBy } from '$lib/topology/stable';
   import { linkError, nameError, validate, type Issue } from '$lib/topology/rules';
@@ -362,7 +362,8 @@
     const v = vertexOf(doc.graph, id);
     if (!v || busy) return;
     if (wire && wire.from !== id) finishWire(id, address);
-    else if (!wire && v.kind === 'entry' && address) {
+    // A tunnel entry keeps its receive IP locked until it is switched back to the kernel.
+    else if (!wire && v.kind === 'entry' && address && !tunnelEntry(v)) {
       apply(setEntryAddress(doc.graph, id, address));
       select({ vertex: id });
     } else if (!wire) select({ vertex: id });
@@ -567,8 +568,8 @@
             rows={addressesOf(graph, vertex, cat)}
             selected={selection?.vertex === id}
             issue={vertexIssue(id)}
-            badge={wire?.needs === id ? { text: '选择接收 IP', tone: 'accent' } : vertex.kind === 'entry' && !vertex.address && addressesOf(graph, vertex, cat).length !== 1 ? { text: '选择入口 IP', tone: 'danger' } : null}
-            boundIn={edge ? (edge[1] === id ? portAddress(graph, vertex, 'in', edge, cat) : null) : portAddress(graph, vertex, 'in', null, cat)}
+            badge={wire?.needs === id ? { text: '选择接收 IP', tone: 'accent' } : vertex.kind === 'entry' && !tunnelEntry(vertex) && !vertex.address && addressesOf(graph, vertex, cat).length !== 1 ? { text: '选择入口 IP', tone: 'danger' } : null}
+            boundIn={tunnelEntry(vertex) ? null : edge ? (edge[1] === id ? portAddress(graph, vertex, 'in', edge, cat) : null) : portAddress(graph, vertex, 'in', null, cat)}
             boundOut={edge ? (edge[0] === id ? portAddress(graph, vertex, 'out', edge, cat) : null) : vertex.kind === 'target' ? null : portAddress(graph, vertex, 'out', null, cat)}
             wire={wireHints.get(id) ?? null}
             wireSource={wire?.from === id ? wire.out : null}

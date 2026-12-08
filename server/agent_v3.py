@@ -12,6 +12,7 @@ import node_sync
 import node_addresses
 import quotas
 import settings
+import tunnels
 
 
 def validate_capabilities(value):
@@ -54,7 +55,7 @@ def artifact_path(name):
         "manage.sh",
         "control.sh",
         "wake.sh",
-    }
+    } | {a["name"] for a in settings.COMPONENTS["xray"]["assets"].values()}
     if name not in allowed:
         raise errors.UserError("无效组件名称")
     root = Path(settings.BASE_DIR)
@@ -103,8 +104,12 @@ def packet(conn, node, source="auto", op=None, status=None, *, observe=True, obs
                     "ON CONFLICT(node_id,win) DO UPDATE SET level=1",
                     (node["id"], int(time.time()) // settings.ACTIVE_WINDOW),
                 )
+    if observe and "tunnel" in status:
+        tunnels.record_status(conn, node["id"], status["tunnel"])
     if result.get("action") == "apply":
         result["rules"] = forwarding.node_rule_rows(conn, node)
+        # Canonical text: the agent hashes exactly what it is given.
+        result["tunnel"] = tunnels.node_spec(conn, database.get_node(conn, node["id"]))
         result["generation"] = int(result["generation"])
         result["hash"] = result.pop("v")
     return result

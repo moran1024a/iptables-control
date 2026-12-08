@@ -189,6 +189,11 @@ CREATE TABLE probe_bindings (
  path_key TEXT NOT NULL, path_label TEXT NOT NULL,
  status TEXT NOT NULL, note TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER
 );
+CREATE TABLE node_tunnels (
+ node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+ settings TEXT NOT NULL, secret TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT '{}', status_at INTEGER
+);
 CREATE TABLE node_addresses(node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, addresses TEXT NOT NULL);
 
 CREATE TABLE topologies (
@@ -210,7 +215,8 @@ CREATE TABLE jobs (
 CREATE TABLE rules (
  id INTEGER PRIMARY KEY, configuration_id INTEGER NOT NULL REFERENCES configurations(id) ON DELETE CASCADE,
  phase TEXT NOT NULL, node_id INTEGER NOT NULL REFERENCES nodes(id), port INTEGER NOT NULL,
- host TEXT NOT NULL, tport INTEGER NOT NULL, route TEXT NOT NULL DEFAULT '', UNIQUE(node_id,port)
+ host TEXT NOT NULL, tport INTEGER NOT NULL, route TEXT NOT NULL DEFAULT '',
+ kind TEXT NOT NULL DEFAULT 'kernel' CHECK(kind IN ('kernel','tunnel')), spec TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE retirements (
  configuration_id INTEGER NOT NULL REFERENCES configurations(id) ON DELETE CASCADE,
@@ -238,6 +244,7 @@ CREATE TABLE subscription_external_configurations (
  PRIMARY KEY(subscription_id,external_configuration_id)
 );
 CREATE INDEX rules_node ON rules(node_id);
+CREATE UNIQUE INDEX rules_port ON rules(node_id,port) WHERE kind='kernel';
 CREATE INDEX configurations_topology ON configurations(topology_id);
 CREATE INDEX probe_sample_age ON probe_samples(slot);
 CREATE UNIQUE INDEX probe_binding_current ON probe_bindings(scope,owner_id,section,protocol) WHERE ended IS NULL;

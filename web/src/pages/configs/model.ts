@@ -53,6 +53,7 @@ export function configSearchText(config: AnyConfig): string {
     `${config.entry_name} → ${config.target_name}`,
     config.connection ? hostPort(config.connection.host, config.connection.port) : '',
     config.connection ? `${config.connection.protocol} ${protocolName(config.connection.protocol)}` : '',
+    config.tunnel ? '隧道' : '',
     ...config.entry_tags.map((tag) => tag.name),
     address ? `${address.name} ${hostPort(address.host, address.port)}` : '',
   ].join('\n');

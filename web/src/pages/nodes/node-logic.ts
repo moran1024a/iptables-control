@@ -1,6 +1,7 @@
 // Pure helpers for the node pages: install command, address rows, validation and result formatting.
 import { dateTime, shellQuote } from '$lib/format';
-import type { MetricWindow, NodeAddress, NodeDetail } from '$lib/types';
+import type { Tone } from '$ui/Badge.svelte';
+import { AUTO, type MetricWindow, type NodeAddress, type NodeDetail, type NodeRule, type TunnelSave, type TunnelSettings, type TunnelStatus } from '$lib/types';
 
 type Node = NodeDetail['node'];
 type Network = Node['network'];
@@ -224,4 +225,157 @@ export function formatQueryResult(data: unknown): string {
     else sections.push(`── ${label} ──\n${block(value) || '（空）'}`);
   }
   return [head.join('\n'), ...sections].filter(Boolean).join('\n\n');
+}
+
+// ---- tunnel -------------------------------------------------------------------------------------
+
+/** Listen port of a rule as shown: tunnel rules hold no port of their own. */
+export const rulePort = (rule: Pick<NodeRule, 'kind' | 'port'>) => (rule.kind === 'tunnel' ? '隧道' : String(rule.port));
+
+export const TUNNEL_PROTOCOLS = [
+  { value: 'vmess', label: 'VMess' },
+  { value: 'vless', label: 'VLESS' },
+  { value: 'trojan', label: 'Trojan' },
+] as const;
+export const TUNNEL_TRANSPORTS = [
+  { value: 'ws', label: 'WebSocket' },
+  { value: 'httpupgrade', label: 'HTTPUpgrade' },
+  { value: 'grpc', label: 'gRPC' },
+] as const;
+export const tunnelLabel = (list: readonly { value: string; label: string }[], value: string) => list.find((item) => item.value === value)?.label ?? value;
+
+export const TUNNEL_STATE: Record<NonNullable<TunnelStatus['state']>, { label: string; tone: Tone }> = {
+  installing: { label: '安装中', tone: 'info' },
+  running: { label: '运行中', tone: 'ok' },
+  error: { label: '异常', tone: 'danger' },
+  stopped: { label: '已停止', tone: 'idle' },
+};
+export const tunnelState = (status: TunnelStatus) => (status.state ? TUNNEL_STATE[status.state] : { label: '等待节点上报', tone: 'idle' as Tone });
+
+/** Certificate expiry as reported by the agent: epoch seconds (or ms) are formatted, any other text is shown as is. */
+/** The agent reports the certificate's expiry as an RFC 3339 time. */
+export function certExpiry(value: string | undefined): string {
+  if (!value) return '';
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? value : dateTime(Math.floor(ms / 1000));
+}
+
+/** The value of the listen select that switches to a typed IP. */
+export const LISTEN_CUSTOM = '@custom';
+
+export interface TunnelDraft {
+  protocol: TunnelSettings['protocol'];
+  transport: TunnelSettings['transport'];
+  origin: TunnelSettings['origin'];
+  cert: 'self' | 'pem';
+  cert_pem: string;
+  key_pem: string;
+  /** '' = all addresses, an IP of the node, or LISTEN_CUSTOM. */
+  listen: string;
+  listen_custom: string;
+  port: string;
+  path: string;
+  egress: string;
+  domain: string;
+  client_port: string;
+  client_tls: boolean;
+  sni: string;
+  host: string;
+}
+
+const isIP = (value: string) => isIPv4(value) || (value.includes(':') && /^[0-9a-f:.]+$/i.test(value));
+
+/** Listen address choices: all addresses, the node's IPs (the machine-local one when known), or a typed IP. */
+export function listenChoices(node: Pick<Node, 'addresses'>): { value: string; label: string }[] {
+  const seen = new Set<string>();
+  const options = [{ value: '', label: '全部地址（IPv4 + IPv6）' }];
+  for (const address of node.addresses) {
+    const ip = address.local || address.host;
+    if (!isIP(ip) || seen.has(ip)) continue;
+    seen.add(ip);
+    options.push({ value: ip, label: ip + (address.name ? ` · ${address.name}` : address.primary ? ' · 主 IP' : '') });
+  }
+  options.push({ value: LISTEN_CUSTOM, label: '填写其他 IP' });
+  return options;
+}
+
+/** Form values from the saved settings, or the defaults for a new tunnel. */
+export function tunnelDraft(node: Pick<Node, 'addr' | 'addresses'>, settings?: TunnelSettings | null): TunnelDraft {
+  if (!settings)
+    return {
+      protocol: 'vmess', transport: 'ws', origin: 'http', cert: 'self', cert_pem: '', key_pem: '',
+      listen: '', listen_custom: '', port: '', path: '', egress: AUTO,
+      domain: node.addr, client_port: '443', client_tls: true, sni: '', host: '',
+    };
+  const listed = listenChoices(node).some((option) => option.value === settings.listen);
+  return {
+    protocol: settings.protocol,
+    transport: settings.transport,
+    origin: settings.origin,
+    cert: settings.cert === 'pem' ? 'pem' : 'self',
+    cert_pem: settings.cert_pem,
+    key_pem: '',
+    listen: listed ? settings.listen : LISTEN_CUSTOM,
+    listen_custom: listed ? '' : settings.listen,
+    port: String(settings.port),
+    path: settings.path,
+    egress: settings.egress,
+    domain: settings.domain,
+    client_port: String(settings.client_port),
+    client_tls: settings.client_tls,
+    sni: settings.sni,
+    host: settings.host,
+  };
+}
+
+const portError = (text: string) => {
+  const value = text.trim();
+  return value && !(/^[1-9]\d{0,4}$/.test(value) && Number(value) <= 65535) ? '端口必须是 1-65535 的整数' : '';
+};
+
+/** Cheap checks before the server sees the form; it stays the authority. `keepKey`: a saved key is reused when none is pasted. */
+export function tunnelErrors(draft: TunnelDraft, keepKey: boolean): Record<string, string> {
+  const errors: Record<string, string> = {};
+  const port = portError(draft.port);
+  if (port) errors.port = port;
+  const clientPort = portError(draft.client_port);
+  if (clientPort) errors.client_port = clientPort;
+  if (draft.listen === LISTEN_CUSTOM && !draft.listen_custom.trim()) errors.listen = '请填写监听 IP';
+  if (draft.origin === 'https' && draft.cert === 'pem') {
+    if (!draft.cert_pem.trim()) errors.cert_pem = '请粘贴 PEM 格式的证书内容';
+    if (!draft.key_pem.trim() && !keepKey) errors.key_pem = '请粘贴 PEM 格式的私钥内容';
+  }
+  return errors;
+}
+
+/**
+ * The request body. Blank listen port and path ask the server for new random ones; an empty key keeps the saved key.
+ * A path left over from the other transport kind (a WS path is no gRPC serviceName) is regenerated too.
+ */
+export function tunnelBody(draft: TunnelDraft, original?: TunnelSettings | null): TunnelSave {
+  let path = draft.path.trim();
+  if (original && path === original.path && (original.transport === 'grpc') !== (draft.transport === 'grpc')) path = '';
+  const port = draft.port.trim();
+  const body: TunnelSave = {
+    protocol: draft.protocol,
+    transport: draft.transport,
+    origin: draft.origin,
+    listen: draft.listen === LISTEN_CUSTOM ? draft.listen_custom.trim() : draft.listen,
+    port: port ? Number(port) : '',
+    path,
+    egress: draft.egress,
+    domain: draft.domain.trim(),
+    client_port: Number(draft.client_port.trim() || 443),
+    client_tls: draft.client_tls,
+    sni: draft.sni.trim(),
+    host: draft.host.trim(),
+  };
+  if (draft.origin === 'https') {
+    body.cert = draft.cert;
+    if (draft.cert === 'pem') {
+      body.cert_pem = draft.cert_pem;
+      if (draft.key_pem.trim()) body.key_pem = draft.key_pem;
+    }
+  }
+  return body;
 }

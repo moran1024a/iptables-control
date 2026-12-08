@@ -24,10 +24,11 @@
   import DiagnosticsDialog from './DiagnosticsDialog.svelte';
   import InstallPanel from './InstallPanel.svelte';
   import KeyDialog from './KeyDialog.svelte';
-  import { AGENT_UPDATE_TEXT, installed } from './node-logic';
+  import { AGENT_UPDATE_TEXT, installed, rulePort } from './node-logic';
   import NodeForm from './NodeForm.svelte';
   import NodeStatusCard from './NodeStatusCard.svelte';
   import TelemetryPanel from './TelemetryPanel.svelte';
+  import TunnelCard from './TunnelCard.svelte';
 
   let { id }: { id: number } = $props();
 
@@ -67,6 +68,8 @@
   const extra = $derived(node?.addresses.filter((address) => !address.primary) ?? []);
   const showTelemetry = $derived(!!detail && (detail.node.installed_agent === 'active' || (detail.telemetry.traffic?.length ?? 0) > 0));
   const canDiagnose = $derived(node?.installed_agent === 'active' && node.desired_mode === 'active');
+  // Tunnels run on active nodes; one left on a node switched away still has to be turned off here.
+  const showTunnel = $derived(!!detail?.tunnel && (detail.tunnel.enabled || (node?.desired_mode === 'active' && node.status !== 'deleting')));
   /** One entry per configuration, however many rules it has on this node. */
   const configs = $derived([...new Map((detail?.configs ?? []).map((config) => [config.id, config])).values()]);
   const updateText = $derived(node ? (AGENT_UPDATE_TEXT[node.agent_update] ?? '') : '');
@@ -233,7 +236,7 @@
               <tbody>
                 {#each detail.rules as rule (rule.id)}
                   <tr>
-                    <td class="num font-mono">{rule.port}</td>
+                    <td class="num {rule.kind === 'tunnel' ? 'text-fg-muted' : 'font-mono'}" title={rule.kind === 'tunnel' ? '经节点的隧道转发进入，不占用端口' : undefined}>{rulePort(rule)}</td>
                     <td class="font-mono break-all">{rule.host}:{rule.tport}</td>
                     <td>
                       <a href={href('configs')} class="text-accent-text hover:underline">{rule.configuration_name}</a>
@@ -302,6 +305,7 @@
           <InstallPanel {detail} bind:revealed />
         {/if}
         {#if ready}{@render addressCard()}{:else}{@render rulesCard()}{/if}
+        {#if showTunnel}<TunnelCard {detail} onchange={() => void poll.refresh()} />{/if}
       </div>
     </div>
 

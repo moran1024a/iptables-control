@@ -276,6 +276,9 @@ func routePresent(rows []map[string]any, dst string, metric int, dev, src, gatew
 }
 func profiles(c Config) map[string]routeProfile {
 	out := map[string]routeProfile{}
+	if s, err := parseTunnel(c.Tunnel); err == nil && s.egress().enabled() {
+		out[s.egress().key()] = s.egress()
+	}
 	for _, r := range append(append([]Rule{}, c.Rules...), c.Retired...) {
 		if r.Route != "" {
 			route, _ := parseRoute(r.Route)
@@ -304,6 +307,18 @@ func (a *Agent) prepareRoutes(c Config) error {
 	for _, p := range profiles(c) {
 		if e := a.prepareProfileWith(p, read); e != nil {
 			return e
+		}
+	}
+	if s, err := parseTunnel(c.Tunnel); err == nil && s.egress().enabled() {
+		out := s.egress()
+		for _, u := range c.Users {
+			rows, e := read("route", "get", u.IP, "from", out.Local, "mark", fmt.Sprint(out.mark()))
+			if e != nil {
+				return e
+			}
+			if len(rows) != 1 || rows[0]["dev"] != out.Device {
+				return errors.New("隧道转发的出口无法路由到下一跳")
+			}
 		}
 	}
 	for _, r := range c.Rules {

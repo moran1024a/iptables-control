@@ -12,7 +12,7 @@
   import Button from '$ui/Button.svelte';
   import Card from '$ui/Card.svelte';
   import Disclosure from '$ui/Disclosure.svelte';
-  import { recentHistory, usedPercent } from './node-logic';
+  import { recentHistory, rulePort, usedPercent } from './node-logic';
   import Sparkline from './Sparkline.svelte';
   import StatTile from './StatTile.svelte';
 
@@ -35,7 +35,7 @@
   const history = $derived(recentHistory(t.history ?? [], detail.now));
   const sampled = $derived(history.filter((slot) => slot.samples > 0));
 
-  const ruleName = $derived(new Map(detail.rules.map((rule) => [rule.id, `${rule.configuration_name} · ${rule.port}`])));
+  const ruleName = $derived(new Map(detail.rules.map((rule) => [rule.id, `${rule.configuration_name} · ${rulePort(rule)}`])));
   const interfaces = $derived(Object.entries(metrics.interfaces ?? {}));
   const ports = $derived(t.ports?.rows ?? []);
   const key = $derived(String(node.id));

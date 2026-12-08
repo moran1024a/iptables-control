@@ -345,7 +345,7 @@ class AgentSession:
             return
         self.status.update({
             k: data[k]
-            for k in ("generation", "hash", "state", "error", "auto_update", "held_ports", "forwarding")
+            for k in ("generation", "hash", "state", "error", "auto_update", "held_ports", "forwarding", "tunnel")
             if k in data
         })
         await self.reconcile(received=True)

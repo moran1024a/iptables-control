@@ -137,6 +137,28 @@ def upgrade_609(conn):
     )""")
 
 
+def upgrade_610(conn):
+    # Frozen copies of the 0.7.1 DDL. Tunnel rules share their node's tunnel port,
+    # so only kernel rules keep a unique (node, port).
+    conn.execute("""CREATE TABLE node_tunnels (
+ node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+ settings TEXT NOT NULL, secret TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT '{}', status_at INTEGER
+)""")
+    conn.execute("""CREATE TABLE rules_610 (
+ id INTEGER PRIMARY KEY, configuration_id INTEGER NOT NULL REFERENCES configurations(id) ON DELETE CASCADE,
+ phase TEXT NOT NULL, node_id INTEGER NOT NULL REFERENCES nodes(id), port INTEGER NOT NULL,
+ host TEXT NOT NULL, tport INTEGER NOT NULL, route TEXT NOT NULL DEFAULT '',
+ kind TEXT NOT NULL DEFAULT 'kernel' CHECK(kind IN ('kernel','tunnel')), spec TEXT NOT NULL DEFAULT ''
+)""")
+    conn.execute("INSERT INTO rules_610(id,configuration_id,phase,node_id,port,host,tport,route) "
+                 "SELECT id,configuration_id,phase,node_id,port,host,tport,route FROM rules")
+    conn.execute("DROP TABLE rules")
+    conn.execute("ALTER TABLE rules_610 RENAME TO rules")
+    conn.execute("CREATE INDEX rules_node ON rules(node_id)")
+    conn.execute("CREATE UNIQUE INDEX rules_port ON rules(node_id,port) WHERE kind='kernel'")
+
+
 # user_version -> (backup suffix, step to the next version). 603 is 0.6.0.
 UPGRADES = {
     603: (".pre-0.6.4.bak", upgrade_604),
@@ -145,4 +167,5 @@ UPGRADES = {
     606: (".pre-607.bak", upgrade_607),
     607: (".pre-608.bak", upgrade_608),
     608: (".pre-609.bak", upgrade_609),
+    609: (".pre-610.bak", upgrade_610),
 }

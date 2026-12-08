@@ -1,7 +1,7 @@
 // View-mode runtime data: which hops each configuration uses, derived from the link detail.
 import type { ConfigView, FailoverPreview, Graph, NodeStatus, Topology, VertexId } from '$lib/types';
 import { byCodePoint } from './colors';
-import { edgeKey, nodeOf, targetOf, vertexName, vertexOf, type Catalog } from './model';
+import { edgeKey, nodeOf, targetOf, tunnelEntry, vertexName, vertexOf, type Catalog } from './model';
 import type { Span } from './routing';
 
 export interface RuntimeRoute {
@@ -98,10 +98,12 @@ export function usedPorts(routes: RuntimeRoute[], g: Graph): Map<VertexId, { in:
   for (const r of routes) {
     if (r.pending) continue;
     const entry = (r.graph ?? g).vertices.find((v) => v.id === r.path[0]);
-    if (entry?.address) at(entry.id).in.add(entry.address);
+    // A tunnel entry listens and leaves by its tunnel's settings, not by the addresses kept on the card.
+    const tunnel = tunnelEntry(entry);
+    if (entry?.address && !tunnel) at(entry.id).in.add(entry.address);
     for (let i = 1; i < r.path.length; i++) {
       const [out, into] = hopAddresses(r, g, r.path[i - 1], r.path[i]);
-      if (out) at(r.path[i - 1]).out.add(out);
+      if (out && !(tunnel && i === 1)) at(r.path[i - 1]).out.add(out);
       if (into) at(r.path[i]).in.add(into);
     }
   }

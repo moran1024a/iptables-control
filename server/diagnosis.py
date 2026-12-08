@@ -19,7 +19,7 @@ import agent_v3
 import configurations
 import errors
 import execution
-import node_addresses
+import tunnels
 import wake
 
 SAMPLES = 3
@@ -71,7 +71,7 @@ def plan(c, ident, configuration):
         hop = dict(node_id=rule["node_id"], name=n["name"] if n else "已删除的节点",
                    mode=n["desired_mode"] if n else "active", samples=[], error="", method=None)
         hops.append(hop)
-        source_route = node_addresses.source_route(rule.get("route", ""))
+        source_route = tunnels.rule_source_route(c, rule)
         if not n or n["deleting"]:
             hop["error"] = "节点已删除"
         elif n["desired_mode"] == "active":
@@ -82,7 +82,8 @@ def plan(c, ident, configuration):
             else:
                 probe = dict(type="quality_probe", protocol="tcp-connect-v1", host=rule["host"],
                              port=rule["tport"], rule_id=rule["id"], key="")
-                if explicit and source_route:
+                # A tunnel's egress is its own setting, not the link's routing.
+                if (explicit or rule.get("kind") == "tunnel") and source_route:
                     probe["source_route"] = source_route
                 hop["method"] = ("active", probe)
         elif n["installed_agent"] != "passive" or n["manual_required"]:

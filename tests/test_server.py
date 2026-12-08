@@ -25,7 +25,22 @@ import settings
 import topology
 
 
+def strip_tunnel_schema(c):
+    """Rebuild the 609 rules table and drop tunnels, as a 0.7.0 database had them."""
+    c.execute("DROP TABLE node_tunnels")
+    c.execute("""CREATE TABLE rules_609 (
+ id INTEGER PRIMARY KEY, configuration_id INTEGER NOT NULL REFERENCES configurations(id) ON DELETE CASCADE,
+ phase TEXT NOT NULL, node_id INTEGER NOT NULL REFERENCES nodes(id), port INTEGER NOT NULL,
+ host TEXT NOT NULL, tport INTEGER NOT NULL, route TEXT NOT NULL DEFAULT '', UNIQUE(node_id,port)
+)""")
+    c.execute("INSERT INTO rules_609 SELECT id,configuration_id,phase,node_id,port,host,tport,route FROM rules")
+    c.execute("DROP TABLE rules")
+    c.execute("ALTER TABLE rules_609 RENAME TO rules")
+    c.execute("CREATE INDEX rules_node ON rules(node_id)")
+
+
 def strip_cycle_schema(c):
+    strip_tunnel_schema(c)
     c.execute("DROP TABLE retired_traffic_rules")
     for column in ("note", "created_at", "last_login", "cycle_unit", "cycle_count", "cycle_anchor",
                    "cycle_start", "cycle_rule_cutoff"):

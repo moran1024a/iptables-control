@@ -127,6 +127,11 @@ export function setEntryAddress(g: Graph, id: VertexId, address: string | null):
   return withVertex(g, id, (v) => ({ ...v, address, ...(address ? { in_address: address } : {}) }));
 }
 
+/** Kernel or tunnel forwarding of an entry. Its receive IP, ports and outgoing bindings stay for a switch back. */
+export function setForward(g: Graph, id: VertexId, tunnel: boolean): Graph {
+  return withVertex(g, id, ({ forward: _f, ...rest }) => (tunnel ? { ...rest, forward: 'tunnel' } : rest));
+}
+
 /** Entry listen port for one (entry, target) pair; null returns to automatic allocation. */
 export function setPort(g: Graph, entry: VertexId, target: VertexId, port: number | null): Graph {
   const key = edgeKey(entry, target);
@@ -139,11 +144,11 @@ export function setWeight(g: Graph, id: VertexId, weight: number): Graph {
   return withVertex(g, id, (v) => ({ ...v, weight }));
 }
 
-/** Point a card at another node/target. Address choices of the old resource are dropped and re-defaulted. */
+/** Point a card at another node/target. Address choices of the old resource are dropped and re-defaulted; tunnel mode stays only where the new node has a tunnel. */
 export function replaceResource(g: Graph, cat: Catalog, id: VertexId, resource: number): Graph {
   const v = vertexOf(g, id);
   if (!v || v.kind === 'direct') return g;
-  const { address: _a, in_address: _i, out_address: _o, ...rest } = v;
+  const { address: _a, in_address: _i, out_address: _o, forward: _f, ...rest } = v;
   const fresh: Vertex = v.kind === 'target' ? { ...rest, target_id: resource } : { ...rest, node_id: resource };
   const base = { ...g, vertices: g.vertices.map((x) => (x.id === id ? fresh : x)) };
   const addresses = addressesOf(base, fresh, cat);
@@ -153,6 +158,7 @@ export function replaceResource(g: Graph, cat: Catalog, id: VertexId, resource: 
   if (v.kind !== 'target') next.out_address = AUTO;
   if (into) next.in_address = into;
   if (v.kind === 'entry' && only) next.address = only;
+  if (v.forward === 'tunnel' && cat.nodes.get(resource)?.tunnel) next.forward = 'tunnel';
   const bindings = { ...g.bindings };
   for (const [a, b] of connections(g)) {
     if (a !== id && b !== id) continue;

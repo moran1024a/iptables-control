@@ -49,7 +49,8 @@ func (a *Agent) sampleState(doc M, exists bool, readAt time.Time) error {
 	a.kernelSnapshot = &nftSnapshot{config: c, doc: doc, exists: exists, at: readAt}
 	if !exists {
 		for _, u := range a.usage {
-			if u.Active {
+			// Xray keeps its own counters while the kernel table is gone.
+			if u.Active && !strings.HasPrefix(u.KernelEpoch, "x") {
 				u.Active = false
 				u.Quality = "统计缺口：内核计数器丢失"
 			}
@@ -86,6 +87,11 @@ func (a *Agent) sampleState(doc M, exists bool, readAt time.Time) error {
 			item.down = number(v["bytes"])
 			item.downPackets = number(v["packets"])
 		}
+	}
+	// Xray counts each tunnel user's bytes; its epoch is the service's run.
+	xrayValues, xrayEpoch, xrayState := a.xrayStatsFor(context.Background())
+	for id, v := range xrayValues {
+		values[fmt.Sprintf("%d/tcp/%s", id, xrayEpoch)] = &value{id: id, protocol: "tcp", epoch: xrayEpoch, up: v[0], down: v[1]}
 	}
 	active := map[string]*Usage{}
 	for _, u := range a.usage {
@@ -145,6 +151,17 @@ func (a *Agent) sampleState(doc M, exists bool, readAt time.Time) error {
 	}
 	for _, u := range a.usage {
 		key := fmt.Sprintf("%d/%s/%s", u.RuleID, u.Protocol, u.KernelEpoch)
+		if strings.HasPrefix(u.KernelEpoch, "x") {
+			// Unreadable Xray counters are unknown, not gone: keep their epochs.
+			if xrayState == "failed" {
+				continue
+			}
+			// A removed Xray had its final counters recorded before it stopped.
+			if xrayState == "absent" {
+				u.Active = false
+				continue
+			}
+		}
 		if u.Active && values[key] == nil {
 			u.Active = false
 			u.Quality = "统计缺口：计数器消失或系统重启"
@@ -614,7 +631,11 @@ func (a *Agent) collect(ctx context.Context, ready <-chan struct{}, ledger *traf
 		rows := a.traffic()
 		a.stateMu.Unlock()
 		if current {
-			if err := send(M{"type": "status", "generation": snapshot.config.Generation, "hash": snapshot.config.Hash, "state": state, "error": errorText, "auto_update": snapshot.autoUpdate, "held_ports": snapshot.heldPorts(), "forwarding": health}); err != nil {
+			status := M{"type": "status", "generation": snapshot.config.Generation, "hash": snapshot.config.Hash, "state": state, "error": errorText, "auto_update": snapshot.autoUpdate, "held_ports": snapshot.heldPorts(), "forwarding": health}
+			if snapshot.config.Tunnel != "" && snapshot.tunnel.State != "" {
+				status["tunnel"] = snapshot.tunnel.report()
+			}
+			if err := send(status); err != nil {
 				return err
 			}
 		}

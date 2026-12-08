@@ -18,6 +18,11 @@ RUN npm ci
 COPY web/ ./
 RUN ICTL_WEB_OUT=/out npm run build
 
+# 隧道转发使用的 Xray：按组件清单固定版本并校验 sha256，由 Agent 从服务端下载。
+FROM --platform=$BUILDPLATFORM python:3.12-alpine AS xray-fetch
+COPY server/components.json deploy/fetch-xray.py /src/
+RUN python3 /src/fetch-xray.py /src/components.json /out
+
 FROM python:3.12-alpine
 
 LABEL org.opencontainers.image.source="https://github.com/moran1024a/iptables-control"
@@ -32,6 +37,7 @@ COPY server/*.py server/components.json server/schema.sql ./
 COPY --from=web-build /out/ ./web/
 COPY agent/passive.sh agent/manage.sh agent/control.sh agent/wake.sh ./agent/
 COPY --from=agent-build /out/ ./assets/
+COPY --from=xray-fetch /out/ ./assets/
 
 ENV ICTL_DB=/data/ictl.db \
     PYTHONUNBUFFERED=1

@@ -296,7 +296,16 @@ def save(c, node, values, *, addr=None):
     }
     if changed:
         import topology
+        import tunnels
 
+        tunnel = tunnels.row(c, node["id"])
+        egress = tunnel and tunnel["settings"]["egress"]
+        if egress in changed:
+            if egress not in new:
+                raise errors.UserError("地址正被隧道转发用作出口，请先修改隧道的出口设置", "addresses")
+            reason = egress_problem(new[egress], snapshot)
+            if reason:
+                raise errors.UserError("地址正被隧道转发用作出口：" + reason, "addresses")
         # Deleting a referenced address would break the saved graph. Corrections
         # are allowed until an applied or in-flight snapshot actually uses it.
         for name, doc in topology.documents(c, include_suspended=False):

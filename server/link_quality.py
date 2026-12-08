@@ -4,7 +4,7 @@ import errors
 import execution
 import configurations
 import topology
-import node_addresses
+import tunnels
 import node_visibility
 import node_tags
 import target_addresses
@@ -117,14 +117,15 @@ def config_sections(c, config, nodes):
                     port=nodes[peer]["quality_port"] if protocol == "udp-echo-v1" else 0,
                 )
             explicit = bool(plan.get("routing"))
-            if explicit and source in by_node:
-                route = by_node[source].get("route", "")
-                source_route = node_addresses.source_route(route)
+            hop = by_node.get(source)
+            # A tunnel's egress is its own setting, not the link's routing.
+            if hop and (explicit or hop.get("kind") == "tunnel"):
+                source_route = tunnels.rule_source_route(c, hop)
                 if source_route:
                     spec["source_route"] = source_route
-                if peer and not terminal:
-                    index = expected.index(peer)
-                    spec["host"] = plan["hop_addresses"][index]
+            if explicit and hop and peer and not terminal:
+                index = expected.index(peer)
+                spec["host"] = plan["hop_addresses"][index]
             identity = dict(
                 source=source,
                 target=peer,

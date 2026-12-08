@@ -70,10 +70,12 @@ jobs:
             (cd agent/active && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags='-s -w' -o ../../dist/ictl-active-linux-$arch .)
             (cd agent/wake && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags='-s -w' -o ../../dist/ictl-wake-linux-$arch .)
           done
+          python3 deploy/fetch-xray.py server/components.json dist
           cp agent/*.sh deploy/install-server.sh deploy/install-agent.sh server/components.json ipt.sh dist/
-          (cd dist && sha256sum *.sh components.json ictl-active-* ictl-wake-* > SHA256SUMS)
-          mkdir -p "$RUNNER_TEMP/agent-assets/out"
+          (cd dist && sha256sum *.sh components.json ictl-active-* ictl-wake-* Xray-linux-*.zip > SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/agent-assets/out" "$RUNNER_TEMP/xray-assets/out"
           cp dist/ictl-*-linux-* "$RUNNER_TEMP/agent-assets/out/"
+          cp dist/Xray-linux-*.zip "$RUNNER_TEMP/xray-assets/out/"
 
       - name: 验证隔离网络中的实际转发
         run: |
@@ -83,6 +85,8 @@ jobs:
           sudo unshare -n python3 tests/kernel_wake.py "$PWD/dist/ictl-wake-linux-amd64"
           (cd agent/active && go test -c -o "$RUNNER_TEMP/ictl-active-test")
           sudo unshare -n env ICTL_KERNEL_TEST=1 "$RUNNER_TEMP/ictl-active-test" -test.run '^TestKernelForwardingHealth$'
+          # 隧道转发：真实 Xray 的启动、热更新用户、统计、重启和卸载，root 下同时验证出口标记。
+          sudo unshare -n env ICTL_XRAY_ZIP="$PWD/dist/Xray-linux-64.zip" "$RUNNER_TEMP/ictl-active-test" -test.run '^TestRealXrayTunnel$'
           sudo unshare -nm python3 tests/kernel_multi_ip.py "$PWD/dist/ictl-active-linux-amd64" "$RUNNER_TEMP/ictl-active-test"
           sudo unshare -nm python3 tests/kernel_switch.py "$PWD/dist/ictl-active-linux-amd64"
           sudo unshare -nm python3 tests/kernel_quality.py "$PWD/dist/ictl-active-linux-amd64" "$RUNNER_TEMP/ictl-active-test"
@@ -113,10 +117,11 @@ jobs:
       - uses: docker/build-push-action@v7
         with:
           context: .
-          # 复用已打包和验证的二进制，覆盖 Dockerfile 中同名的编译阶段。
+          # 复用已打包和验证的二进制与 Xray 压缩包，覆盖 Dockerfile 中同名的阶段。
           build-contexts: |
             agent-build=${{ runner.temp }}/agent-assets
             web-build=${{ runner.temp }}/web-assets
+            xray-fetch=${{ runner.temp }}/xray-assets
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.version.outputs.image }}

@@ -87,7 +87,7 @@
   const name = $derived(vertexName(vertex, cat));
   const direct = $derived(vertex.kind === 'direct');
   const role = $derived(
-    vertex.runtime_only ? '旧路径' : vertex.kind === 'entry' ? '入口' : vertex.kind === 'target' ? '目标' : direct ? 'direct' : node?.mode === 'passive' ? '被动节点' : '节点',
+    vertex.runtime_only ? '旧路径' : vertex.kind === 'entry' ? (vertex.forward === 'tunnel' ? '隧道入口' : '入口') : vertex.kind === 'target' ? '目标' : direct ? 'direct' : node?.mode === 'passive' ? '被动节点' : '节点',
   );
   const status = $derived(node ? NODE_STATUS[node.status] : null);
   const dots: Record<string, string> = { ok: 'bg-ok', warn: 'bg-warn', danger: 'bg-danger', info: 'bg-info', idle: 'bg-idle', accent: 'bg-accent' };

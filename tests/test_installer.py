@@ -36,6 +36,7 @@ if args[:2]==['container','inspect']:
  elif 'PortBindings' in fmt:print('127.0.0.1|8730')
  elif 'Mounts' in fmt:print('volume|ictl-data|unused|true')
  elif 'Config.Env' in fmt:print('ICTL_DB=/data/ictl.db')
+ elif 'RestartCount' in fmt:print(1 if os.environ.get('FAIL_HEALTH') else 0)
  sys.exit(0)
 if args[0]=='run':
  if '--rm' in args:
@@ -57,6 +58,9 @@ if args[0]=='logs':
 if args[0]=='exec':
  if args[-1]=='health' and os.environ.get('FAIL_HEALTH'):
   print('错误：数据库尚未就绪',file=sys.stderr);sys.exit(1)
+ if args[-1]=='health' and os.environ.get('SLOW_HEALTH'):
+  count=root/'health-count';n=int(count.read_text()) if count.exists() else 0;count.write_text(str(n+1))
+  if n<int(os.environ['SLOW_HEALTH']):print('错误：数据库尚未就绪',file=sys.stderr);sys.exit(1)
  print('ready');sys.exit(0)
 sys.exit(1)
 '''
@@ -95,6 +99,11 @@ class InstallerTests(unittest.TestCase):
         self.assertIn('server startup diagnostic',r.stderr)
         commands=(self.root/'docker.log').read_text()
         self.assertLess(commands.index('logs --tail 50'),commands.index('rm -f'))
+
+    def test_slow_migration_is_waited_for(self):
+        r=self.run_install(SLOW_HEALTH='60');self.assertEqual(r.returncode,0,r.stderr)
+        self.assertIn('较大的数据库需要几分钟',r.stdout)
+        self.assertEqual((self.root/'health-count').read_text(),'61')
 
     def test_failed_restore_keeps_old_stopped(self):
         r=self.run_install(FAIL_HEALTH='1',FAIL_RESTORE='1');self.assertNotEqual(r.returncode,0)

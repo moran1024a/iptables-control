@@ -1,7 +1,7 @@
 // Client copy of the server's topology rules (server/topology.py validate). The server stays the authority;
 // these give immediate feedback while editing.
 import { AUTO, type Graph, type Vertex, type VertexId } from '$lib/types';
-import { addressesOf, boundAddress, connections, nodeOf, targetOf, vertexName, vertexOf, type Catalog, type Edge } from './model';
+import { addressesOf, boundAddress, connections, nodeOf, targetOf, tunnelEntry, vertexName, vertexOf, type Catalog, type Edge } from './model';
 
 export const MAX_VERTICES = 256;
 export const MAX_CONFIGURATIONS = 64;
@@ -121,6 +121,11 @@ export function validate(g: Graph, cat: Catalog): Issue[] {
     if (node.status === 'deleting') error(`节点「${name}」正在删除`, { vertex: v.id });
     if (v.kind === 'entry') {
       if (node.addresses_hidden) error('隐藏地址的节点只能用作中转', { vertex: v.id });
+      // A tunnel entry listens by its tunnel's settings; the kept receive IP only matters after switching back.
+      if (tunnelEntry(v)) {
+        if (node.tunnel === null) error(`「${name}」未启用隧道转发`, { vertex: v.id });
+        continue;
+      }
       const addresses = addressesOf(g, v, cat);
       const chosen = v.address && addresses.some((a) => a.id === v.address);
       if (!chosen && addresses.length !== 1) error(`请选择「${name}」的接收 IP`, { vertex: v.id });
@@ -150,7 +155,8 @@ export function validate(g: Graph, cat: Catalog): Issue[] {
   }
 
   for (const [key, port] of Object.entries(g.ports ?? {})) {
-    if (!validPort(port)) error('端口必须是 1–65535 的整数', { vertex: key.split('/')[0] });
+    // The server drops the ports of tunnel entries.
+    if (!validPort(port) && !tunnelEntry(byId.get(key.split('/')[0]))) error('端口必须是 1–65535 的整数', { vertex: key.split('/')[0] });
   }
 
   if (hasCycle(g)) error('拓扑存在循环连接');

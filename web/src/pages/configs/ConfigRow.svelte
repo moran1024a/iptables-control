@@ -78,6 +78,9 @@
         <span class="inline-flex min-w-0 flex-wrap items-center gap-1">
           <span class="truncate">{config.entry_name}</span>
           <TagList tags={config.entry_tags} limit={1} expandable={false} />
+          {#if config.tunnel}
+            <span class="shrink-0 rounded-sm border px-1 text-2xs leading-4 font-medium text-fg-muted" title="入口经节点的隧道转发，客户端通过隧道的连接地址连接">隧道</span>
+          {/if}
           <ArrowRight class="size-3 shrink-0 text-fg-subtle" aria-label="到" />
           {#if relays}
             <span class="whitespace-nowrap">{relays} 个中转</span>

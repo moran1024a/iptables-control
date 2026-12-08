@@ -5,6 +5,7 @@
 !agent/**
 !web/
 !web/**
+!deploy/fetch-xray.py
 web/node_modules/
 server/web/
 **/__pycache__/

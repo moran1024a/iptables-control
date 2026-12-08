@@ -7,7 +7,7 @@
   import Dialog from '$ui/Dialog.svelte';
   import Field from '$ui/Field.svelte';
   import Select from '$ui/Select.svelte';
-  import { formatQueryResult, needsRule, QUERY_KINDS, type QueryKind } from './node-logic';
+  import { formatQueryResult, needsRule, QUERY_KINDS, rulePort, type QueryKind } from './node-logic';
 
   type Props = { open?: boolean; nodeId: number; nodeName: string; rules: NodeRule[] };
   let { open = $bindable(false), nodeId, nodeName, rules }: Props = $props();
@@ -24,7 +24,7 @@
   let controller: AbortController | undefined;
 
   const ruleNeeded = $derived(needsRule(kind));
-  const ruleOptions = $derived(rules.map((rule) => ({ value: rule.id, label: `${rule.configuration_name} · ${rule.port}` })));
+  const ruleOptions = $derived(rules.map((rule) => ({ value: rule.id, label: `${rule.configuration_name} · ${rulePort(rule)}` })));
   const blocked = $derived(ruleNeeded && !rules.length);
 
   $effect(() => {

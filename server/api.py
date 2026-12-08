@@ -241,6 +241,8 @@ ROUTES = _routes([
     ("nodes", {"GET": "api_nodes", "POST": "api_node_add"}),
     ("nodes/{id}", {"GET": "api_node_get", "PATCH": "api_node_edit", "DELETE": "api_node_del"}),
     ("nodes/{id}/rekey", {"POST": "api_node_rekey"}),
+    ("nodes/{id}/tunnel", {"POST": "api_node_tunnel_save", "DELETE": "api_node_tunnel_delete"}),
+    ("nodes/{id}/tunnel/rotate", {"POST": "api_node_tunnel_rotate"}),
     ("configs", {"GET": "api_configs"}),
     ("configs/{id}/name", {"PATCH": "api_config_rename"}),
     ("external-config-preview", {"POST": "api_external_preview"}),

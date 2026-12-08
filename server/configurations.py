@@ -15,6 +15,7 @@ import quotas
 import target_config
 import target_addresses
 import topology
+import tunnels
 import validation
 import external_configurations
 
@@ -256,12 +257,17 @@ def save_topology(c, body, ident=None, *, account_id=None):
         pair = item["entry"], item["target"]
         wanted.add(pair)
         prior = next((r for r in existing if (r["entry"], r["target"]) == pair), None)
-        port = graph["ports"].get("/".join(pair))
-        if port is None and prior and prior["desired"]:
-            port = json.loads(prior["desired"]).get("port")
-        # After suspension another configuration may have taken the old port.
-        port = entry_port(c, graph, pair[0], port, prior, reassign=bool(old and old["suspended"]))
-        graph["ports"]["/".join(pair)] = port
+        if next(v for v in graph["vertices"] if v["id"] == pair[0]).get("forward") == "tunnel":
+            # Clients reach a tunnel entry through its connection settings, not a port.
+            port = None
+            graph["ports"].pop("/".join(pair), None)
+        else:
+            port = graph["ports"].get("/".join(pair))
+            if port is None and prior and prior["desired"]:
+                port = json.loads(prior["desired"]).get("port")
+            # After suspension another configuration may have taken the old port.
+            port = entry_port(c, graph, pair[0], port, prior, reassign=bool(old and old["suspended"]))
+            graph["ports"]["/".join(pair)] = port
         plan = topology.compile_plan(graph, requested.get(pair, item["path"]), port)
         if prior:
             if (
@@ -341,13 +347,14 @@ def view(c, r, suspended=False, visible=None):
     target = (
         execution.applied_target(c, r) if current else target_addresses.resolve(c, plan)
     ) if plan and not r["deleted"] else None
-    connection = (
-        target_config.connection(
-            target, current["ingress_host"], current["port"], r["name"]
+    tunnel = bool(current or desired) and topology.tunnel_entry(current or desired)
+    connection = None
+    if current and not (r["deleted"] or suspended or entry_private):
+        connection = (
+            tunnels.connection(c, current["entry"], r["id"], r["name"])
+            if topology.tunnel_entry(current)
+            else target_config.connection(target, current["ingress_host"], current["port"], r["name"])
         )
-        if current and not (r["deleted"] or suspended or entry_private)
-        else None
-    )
     return dict(
         id=r["id"],
         entry=r["entry"],
@@ -363,6 +370,7 @@ def view(c, r, suspended=False, visible=None):
         pending_graph=node_visibility.graph(desired["graph"], visible)
                       if desired and state not in ("active", "suspended", "quota", "quota_cleaning", "paused") else None,
         port=None if entry_private else (current or desired or {}).get("port"),
+        tunnel=tunnel,
         connection=connection,
         target_address=target_addresses.describe(c, plan, target) if target else None,
         failover=failover_status,
@@ -393,6 +401,7 @@ def resources(c, account_id=None):
                         else dict(addresses=[], sampled_at=None, complete=False),
                 mode=n["desired_mode"],
                 status=node_state.node_status(c, n, int(time.time())),
+                **({"tunnel": tunnels.summary(c, n)} if account_id is None else {}),
             )
             for n in nodes
         ],

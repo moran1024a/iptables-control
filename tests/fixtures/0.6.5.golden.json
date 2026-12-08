@@ -374,7 +374,8 @@
       },
       "target_name": "业务服务",
       "topology_id": 1,
-      "topology_name": "主线路"
+      "topology_name": "主线路",
+      "tunnel": false
      },
      {
       "active_graph": {
@@ -622,7 +623,8 @@
       },
       "target_name": "东京出口",
       "topology_id": 1,
-      "topology_name": "主线路"
+      "topology_name": "主线路",
+      "tunnel": false
      },
      {
       "active_graph": null,
@@ -758,7 +760,8 @@
       },
       "target_name": "业务服务",
       "topology_id": 2,
-      "topology_name": "欧洲备用"
+      "topology_name": "欧洲备用",
+      "tunnel": false
      },
      {
       "code": "E0001",
@@ -803,7 +806,7 @@
     "expires_at": null,
     "must_change": false,
     "username": "admin",
-    "version": "0.7.0"
+    "version": "0.7.1-rc.1"
    }
   ],
   "admin GET nodes": [
@@ -1794,8 +1797,8 @@
       "ts": 1796311071
      }
     ],
-    "forward_version": "0.7.0",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/install-agent.sh",
+    "forward_version": "0.7.1-rc.1",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.1/install-agent.sh",
     "node": {
      "addr": "192.0.2.1",
      "addresses": [
@@ -1939,6 +1942,7 @@
       "configuration_name": "配置 0001",
       "host": "192.0.2.2",
       "id": 1,
+      "kind": "kernel",
       "node_id": 1,
       "phase": "live",
       "port": 10014,
@@ -1950,6 +1954,7 @@
       "configuration_name": "配置 0002",
       "host": "192.0.2.2",
       "id": 3,
+      "kind": "kernel",
       "node_id": 1,
       "phase": "live",
       "port": 10090,
@@ -1961,6 +1966,7 @@
       "configuration_name": "配置 0004",
       "host": "192.0.2.3",
       "id": 5,
+      "kind": "kernel",
       "node_id": 1,
       "phase": "live",
       "port": 10043,
@@ -2240,7 +2246,11 @@
       }
      ]
     },
-    "version": "0.7.0"
+    "tunnel": {
+     "enabled": false,
+     "supported": false
+    },
+    "version": "0.7.1-rc.1"
    }
   ],
   "admin GET nodes/2": [
@@ -2278,8 +2288,8 @@
       "ts": 1796311131
      }
     ],
-    "forward_version": "0.7.0",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/install-agent.sh",
+    "forward_version": "0.7.1-rc.1",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.1/install-agent.sh",
     "node": {
      "addr": "192.0.2.2",
      "addresses": [
@@ -2418,6 +2428,7 @@
       "configuration_name": "配置 0001",
       "host": "198.51.100.1",
       "id": 2,
+      "kind": "kernel",
       "node_id": 2,
       "phase": "live",
       "port": 10070,
@@ -2429,6 +2440,7 @@
       "configuration_name": "配置 0002",
       "host": "203.0.113.9",
       "id": 4,
+      "kind": "kernel",
       "node_id": 2,
       "phase": "live",
       "port": 10008,
@@ -2626,7 +2638,11 @@
       }
      ]
     },
-    "version": "0.7.0"
+    "tunnel": {
+     "enabled": false,
+     "supported": false
+    },
+    "version": "0.7.1-rc.1"
    }
   ],
   "admin GET nodes/3": [
@@ -2652,8 +2668,8 @@
       "ts": 1796311131
      }
     ],
-    "forward_version": "0.7.0",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/install-agent.sh",
+    "forward_version": "0.7.1-rc.1",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.1/install-agent.sh",
     "node": {
      "addr": "192.0.2.3",
      "addresses": [
@@ -2795,6 +2811,7 @@
       "configuration_name": "配置 0004",
       "host": "9.9.9.9",
       "id": 6,
+      "kind": "kernel",
       "node_id": 3,
       "phase": "live",
       "port": 10035,
@@ -2951,7 +2968,11 @@
      "ports_at": 1796311131,
      "traffic": []
     },
-    "version": "0.7.0"
+    "tunnel": {
+     "enabled": false,
+     "supported": false
+    },
+    "version": "0.7.1-rc.1"
    }
   ],
   "admin GET nodes/4": [
@@ -2964,8 +2985,8 @@
       "ts": 1796311131
      }
     ],
-    "forward_version": "0.7.0",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/install-agent.sh",
+    "forward_version": "0.7.1-rc.1",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.1/install-agent.sh",
     "node": {
      "addr": "192.0.2.4",
      "addresses": [
@@ -3097,7 +3118,11 @@
      "ports": {},
      "traffic": []
     },
-    "version": "0.7.0"
+    "tunnel": {
+     "enabled": false,
+     "supported": false
+    },
+    "version": "0.7.1-rc.1"
    }
   ],
   "admin GET nodes/5": [
@@ -3111,7 +3136,7 @@
      }
     ],
     "forward_version": "0.7.0",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/install-agent.sh",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.1/install-agent.sh",
     "node": {
      "addr": "de.example.com",
      "addresses": [
@@ -3367,7 +3392,11 @@
      "ports": {},
      "traffic": []
     },
-    "version": "0.7.0"
+    "tunnel": {
+     "enabled": false,
+     "supported": false
+    },
+    "version": "0.7.1-rc.1"
    }
   ],
   "admin GET nodes/6": [
@@ -3380,8 +3409,8 @@
       "ts": 1796311131
      }
     ],
-    "forward_version": "0.7.0",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/install-agent.sh",
+    "forward_version": "0.7.1-rc.1",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.1/install-agent.sh",
     "node": {
      "addr": "192.0.2.6",
      "addresses": [
@@ -3529,7 +3558,11 @@
      "ports": {},
      "traffic": []
     },
-    "version": "0.7.0"
+    "tunnel": {
+     "enabled": false,
+     "supported": false
+    },
+    "version": "0.7.1-rc.1"
    }
   ],
   "admin GET nodes/7": [
@@ -3542,8 +3575,8 @@
       "ts": 1796311131
      }
     ],
-    "forward_version": "0.7.0",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/install-agent.sh",
+    "forward_version": "0.7.1-rc.1",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.1/install-agent.sh",
     "node": {
      "addr": "192.0.2.7",
      "addresses": [
@@ -3820,31 +3853,50 @@
      "ports_at": 1796311131,
      "traffic": []
     },
-    "version": "0.7.0"
+    "tunnel": {
+     "enabled": false,
+     "supported": false
+    },
+    "version": "0.7.1-rc.1"
    }
   ],
   "admin GET settings": [
    200,
    {
     "components": {
-     "active_agent": "0.7.0",
+     "active_agent": "0.7.1-rc.1",
      "api": 3,
      "manager": "0.7.0",
      "passive_agent": "0.7.0",
-     "server": "0.7.0",
+     "server": "0.7.1-rc.1",
      "standalone": "0.7.0",
      "supported_apis": [
       2,
       3
      ],
-     "wake_agent": "0.7.0"
+     "wake_agent": "0.7.0",
+     "xray": {
+      "assets": {
+       "amd64": {
+        "name": "Xray-linux-64.zip",
+        "sha256": "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82",
+        "size": 16754078
+       },
+       "arm64": {
+        "name": "Xray-linux-arm64-v8a.zip",
+        "sha256": "64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be",
+        "size": 15231921
+       }
+      },
+      "version": "26.11.9"
+     }
     },
     "failover_offline_seconds": 60,
     "panel_path": "/74cb0ebb9a5414d5",
     "public_url": "",
     "sync_path": "/33b75f4ff8509f1763658f06",
     "username": "admin",
-    "version": "0.7.0"
+    "version": "0.7.1-rc.1"
    }
   ],
   "admin GET subscriptions": [
@@ -4100,6 +4152,7 @@
       },
       "status": "offline",
       "tags": [],
+      "tunnel": null,
       "weight": -5
      },
      {
@@ -4127,6 +4180,7 @@
       },
       "status": "synced",
       "tags": [],
+      "tunnel": null,
       "weight": 0
      },
      {
@@ -4170,6 +4224,7 @@
         "name": "高优先级"
        }
       ],
+      "tunnel": null,
       "weight": 0
      },
      {
@@ -4213,6 +4268,7 @@
         "name": "高优先级"
        }
       ],
+      "tunnel": null,
       "weight": 10
      },
      {
@@ -4251,6 +4307,7 @@
         "name": "JP"
        }
       ],
+      "tunnel": null,
       "weight": 5
      },
      {
@@ -4292,6 +4349,7 @@
       },
       "status": "offline",
       "tags": [],
+      "tunnel": null,
       "weight": 0
      },
      {
@@ -4324,6 +4382,7 @@
       },
       "status": "error",
       "tags": [],
+      "tunnel": null,
       "weight": 0
      }
     ],
@@ -4641,7 +4700,8 @@
          "id": "main",
          "name": "默认",
          "port": 443
-        }
+        },
+        "tunnel": false
        },
        {
         "active_graph": {
@@ -4871,7 +4931,8 @@
          "id": "main",
          "name": "默认",
          "port": 8388
-        }
+        },
+        "tunnel": false
        }
       ],
       "deleted": 0,
@@ -5474,7 +5535,8 @@
          "id": "main",
          "name": "默认",
          "port": 443
-        }
+        },
+        "tunnel": false
        }
       ],
       "deleted": 0,
@@ -5958,7 +6020,8 @@
         "id": "main",
         "name": "默认",
         "port": 443
-       }
+       },
+       "tunnel": false
       },
       {
        "active_graph": {
@@ -6188,7 +6251,8 @@
         "id": "main",
         "name": "默认",
         "port": 8388
-       }
+       },
+       "tunnel": false
       }
      ],
      "deleted": 0,
@@ -6704,6 +6768,7 @@
       },
       "status": "offline",
       "tags": [],
+      "tunnel": null,
       "weight": -5
      },
      {
@@ -6731,6 +6796,7 @@
       },
       "status": "synced",
       "tags": [],
+      "tunnel": null,
       "weight": 0
      },
      {
@@ -6774,6 +6840,7 @@
         "name": "高优先级"
        }
       ],
+      "tunnel": null,
       "weight": 0
      },
      {
@@ -6817,6 +6884,7 @@
         "name": "高优先级"
        }
       ],
+      "tunnel": null,
       "weight": 10
      },
      {
@@ -6855,6 +6923,7 @@
         "name": "JP"
        }
       ],
+      "tunnel": null,
       "weight": 5
      },
      {
@@ -6896,6 +6965,7 @@
       },
       "status": "offline",
       "tags": [],
+      "tunnel": null,
       "weight": 0
      },
      {
@@ -6928,6 +6998,7 @@
       },
       "status": "error",
       "tags": [],
+      "tunnel": null,
       "weight": 0
      }
     ],
@@ -7145,7 +7216,8 @@
         "id": "main",
         "name": "默认",
         "port": 443
-       }
+       },
+       "tunnel": false
       }
      ],
      "deleted": 0,
@@ -7418,6 +7490,7 @@
       },
       "status": "offline",
       "tags": [],
+      "tunnel": null,
       "weight": -5
      },
      {
@@ -7445,6 +7518,7 @@
       },
       "status": "synced",
       "tags": [],
+      "tunnel": null,
       "weight": 0
      },
      {
@@ -7488,6 +7562,7 @@
         "name": "高优先级"
        }
       ],
+      "tunnel": null,
       "weight": 0
      },
      {
@@ -7531,6 +7606,7 @@
         "name": "高优先级"
        }
       ],
+      "tunnel": null,
       "weight": 10
      },
      {
@@ -7569,6 +7645,7 @@
         "name": "JP"
        }
       ],
+      "tunnel": null,
       "weight": 5
      },
      {
@@ -7610,6 +7687,7 @@
       },
       "status": "offline",
       "tags": [],
+      "tunnel": null,
       "weight": 0
      },
      {
@@ -7642,6 +7720,7 @@
       },
       "status": "error",
       "tags": [],
+      "tunnel": null,
       "weight": 0
      }
     ],
@@ -8726,7 +8805,8 @@
       },
       "target_name": "alice 服务",
       "topology_id": 3,
-      "topology_name": "alice 线路"
+      "topology_name": "alice 线路",
+      "tunnel": false
      }
     ],
     "groups": [
@@ -8757,7 +8837,7 @@
     "expires_at": 2111671131,
     "must_change": false,
     "username": "alice",
-    "version": "0.7.0"
+    "version": "0.7.1-rc.1"
    }
   ],
   "child GET nodes": [
@@ -9920,7 +10000,8 @@
          "id": "main",
          "name": "默认",
          "port": 8443
-        }
+        },
+        "tunnel": false
        }
       ],
       "deleted": 0,
@@ -10429,7 +10510,8 @@
         "id": "main",
         "name": "默认",
         "port": 8443
-       }
+       },
+       "tunnel": false
       }
      ],
      "deleted": 0,
@@ -11419,6 +11501,7 @@
     3
    ]
   ],
+  "node_tunnels": [],
   "nodes": [
    [
     1,
@@ -11819,7 +11902,9 @@
     10014,
     "192.0.2.2",
     10070,
-    "v2,192.0.2.1,-,-,-"
+    "v2,192.0.2.1,-,-,-",
+    "kernel",
+    ""
    ],
    [
     2,
@@ -11829,7 +11914,9 @@
     10070,
     "198.51.100.1",
     443,
-    "v2,192.0.2.2,-,-,-"
+    "v2,192.0.2.2,-,-,-",
+    "kernel",
+    ""
    ],
    [
     3,
@@ -11839,7 +11926,9 @@
     10090,
     "192.0.2.2",
     10008,
-    "v2,192.0.2.1,-,-,-"
+    "v2,192.0.2.1,-,-,-",
+    "kernel",
+    ""
    ],
    [
     4,
@@ -11849,7 +11938,9 @@
     10008,
     "203.0.113.9",
     8388,
-    "v2,192.0.2.2,-,-,-"
+    "v2,192.0.2.2,-,-,-",
+    "kernel",
+    ""
    ],
    [
     5,
@@ -11859,7 +11950,9 @@
     10043,
     "192.0.2.3",
     10035,
-    "v2,192.0.2.1,-,-,-"
+    "v2,192.0.2.1,-,-,-",
+    "kernel",
+    ""
    ],
    [
     6,
@@ -11869,7 +11962,9 @@
     10035,
     "9.9.9.9",
     8443,
-    "v2,192.0.2.3,-,-,-"
+    "v2,192.0.2.3,-,-,-",
+    "kernel",
+    ""
    ]
   ],
   "sessions": [
@@ -12302,7 +12397,7 @@
     1
    ]
   ],
-  "user_version": 609,
+  "user_version": 610,
   "wake_jobs": [],
   "windows": [
    [
@@ -12356,10 +12451,12 @@
       "configuration_name": "配置 0001",
       "host": "192.0.2.2",
       "id": 1,
+      "kind": "kernel",
       "node_id": 1,
       "phase": "live",
       "port": 10014,
       "route": "v2,192.0.2.1,-,-,-",
+      "spec": "",
       "tport": 10070
      },
      {
@@ -12367,10 +12464,12 @@
       "configuration_name": "配置 0002",
       "host": "192.0.2.2",
       "id": 3,
+      "kind": "kernel",
       "node_id": 1,
       "phase": "live",
       "port": 10090,
       "route": "v2,192.0.2.1,-,-,-",
+      "spec": "",
       "tport": 10008
      },
      {
@@ -12378,14 +12477,17 @@
       "configuration_name": "配置 0004",
       "host": "192.0.2.3",
       "id": 5,
+      "kind": "kernel",
       "node_id": 1,
       "phase": "live",
       "port": 10043,
       "route": "v2,192.0.2.1,-,-,-",
+      "spec": "",
       "tport": 10035
      }
     ],
     "session": "<volatile>",
+    "tunnel": "",
     "type": "config"
    }
   ],
@@ -12409,10 +12511,12 @@
       "configuration_name": "配置 0001",
       "host": "198.51.100.1",
       "id": 2,
+      "kind": "kernel",
       "node_id": 2,
       "phase": "live",
       "port": 10070,
       "route": "v2,192.0.2.2,-,-,-",
+      "spec": "",
       "tport": 443
      },
      {
@@ -12420,14 +12524,17 @@
       "configuration_name": "配置 0002",
       "host": "203.0.113.9",
       "id": 4,
+      "kind": "kernel",
       "node_id": 2,
       "phase": "live",
       "port": 10008,
       "route": "v2,192.0.2.2,-,-,-",
+      "spec": "",
       "tport": 8388
      }
     ],
     "session": "<volatile>",
+    "tunnel": "",
     "type": "config"
    }
   ],
@@ -12451,14 +12558,17 @@
       "configuration_name": "配置 0004",
       "host": "9.9.9.9",
       "id": 6,
+      "kind": "kernel",
       "node_id": 3,
       "phase": "live",
       "port": 10035,
       "route": "v2,192.0.2.3,-,-,-",
+      "spec": "",
       "tport": 8443
      }
     ],
     "session": "<volatile>",
+    "tunnel": "",
     "type": "config"
    }
   ],
@@ -12478,6 +12588,7 @@
     "proto": "2",
     "rules": [],
     "session": "<volatile>",
+    "tunnel": "",
     "type": "config"
    }
   ],
@@ -12497,6 +12608,7 @@
     "proto": "2",
     "rules": [],
     "session": "<volatile>",
+    "tunnel": "",
     "type": "config"
    }
   ],

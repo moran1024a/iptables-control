@@ -10,17 +10,21 @@ import wake
 
 
 def mutation_snapshot(conn):
-    """Each node's identity row, owned rule keys and retired ports, in three queries.
+    """Each node's identity row, owned rule keys, retired ports and tunnel, in four queries.
 
     The execution loop takes this once per configuration every second, so it must not
     query per node."""
+    import tunnels
+
     rules, retired = {}, {}
-    for r in conn.execute("SELECT node_id,id,port,host,tport,route FROM rules ORDER BY id"):
+    for r in conn.execute("SELECT node_id,id,port,host,tport,route,kind,spec FROM rules ORDER BY id"):
         rules.setdefault(r[0], []).append(tuple(r)[1:])
     for nid, port in conn.execute("SELECT node_id,port FROM retired_ports"):
         retired.setdefault(nid, set()).add(port)
+    specs = tunnels.specs(conn)
     return {
-        n["id"]: (dict(n), [] if n["deleting"] else rules.get(n["id"], []), retired.get(n["id"], set()))
+        n["id"]: (dict(n), [] if n["deleting"] else rules.get(n["id"], []) + ([specs[n["id"]]] if n["id"] in specs else []),
+                  retired.get(n["id"], set()))
         for n in conn.execute("SELECT * FROM nodes")
     }
 

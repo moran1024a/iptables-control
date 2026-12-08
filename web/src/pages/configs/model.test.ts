@@ -47,6 +47,8 @@ describe('config model', () => {
   it('builds search text', () => {
     const text = configSearchText(topology());
     for (const part of ['C0001', '主线路', '香港入口 → 业务服务', '[2001:db8::1]:443', 'HK', '198.51.100.2:8443']) expect(text).toContain(part);
+    expect(text).not.toContain('隧道');
+    expect(configSearchText(topology({ tunnel: true, connection: { protocol: 'vmess', host: 'cdn.example.com', port: 443, uri: 'vmess://x', tunnel: true } }))).toMatch(/cdn\.example\.com:443[\s\S]*VMess[\s\S]*隧道/);
     const external = { source: 'external', id: 1, name: 'x', code: 'E0001', connection: { protocol: 'trojan', host: 'example.com', port: 443, uri: '' } } as ExternalConfig;
     expect(configSearchText(external)).toContain('Trojan');
     expect(configSearchText(external)).toContain('example.com:443');

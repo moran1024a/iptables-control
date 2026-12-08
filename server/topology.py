@@ -9,6 +9,7 @@ import database
 import errors
 import node_addresses
 import target_addresses
+import tunnels
 import validation
 
 MAX_VERTICES = 256
@@ -111,8 +112,19 @@ def validate(c, raw, complete=True, *, account_id=None):
                 ):
                     v[side] = value
             if kind == "entry":
+                forward = raw_v.get("forward", "kernel")
+                if forward not in ("kernel", "tunnel"):
+                    fail("无效的转发方式", "vertex:" + ident)
+                if forward == "tunnel":
+                    if account_id is not None:
+                        fail("隧道转发仅管理员可用", "vertex:" + ident)
+                    if not tunnels.row(c, n["id"]):
+                        fail(f"「{n['name']}」未启用隧道转发", "vertex:" + ident)
+                    v["forward"] = "tunnel"
                 address = raw_v.get("address") or (next(iter(book)) if len(book) == 1 else None)
-                if complete and (not isinstance(address, str) or address not in book):
+                # A tunnel entry keeps its kernel choice for switching back, but needs none.
+                if (complete and forward == "kernel"
+                        and (not isinstance(address, str) or address not in book)):
                     fail(f"请选择「{n['name']}」的接收 IP", "vertex:" + ident)
                 v["address"] = address
         graph["vertices"].append(v)
@@ -361,6 +373,12 @@ def check_path(graph, path):
     return path
 
 
+def tunnel_entry(plan):
+    """Whether a compiled plan's entry forwards through its node's Xray tunnel."""
+    first = plan["graph_path"][0]
+    return any(v["id"] == first and v.get("forward") == "tunnel" for v in plan["graph"]["vertices"])
+
+
 def compile_plan(graph, path, port=None):
     check_path(graph, path)
     vertices = {v["id"]: v for v in graph["vertices"]}
@@ -571,6 +589,11 @@ def compile_routing(graph, path):
     for index, vid in enumerate(path):
         vertex = vertices[vid]
         if not vertex.get("node_id"):
+            continue
+        if vertex.get("forward") == "tunnel":
+            # The tunnel listens and leaves by its own settings; clients use its connection info.
+            routes.append("")
+            incoming.append(None)
             continue
         if vertex["kind"] == "entry":
             try:

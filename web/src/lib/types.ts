@@ -118,15 +118,56 @@ export interface NodeDetail {
     // pending: active agent outdated, auto-update on · disabled: outdated, auto-update off · newer/same: vs expected version
   };
   rules: NodeRule[];
+  tunnel: NodeTunnel;                               // admin only
   configs: { id: number; name: string }[];          // one per rule (configuration id/name)
   events: { ts: Epoch; text: string }[];            // newest first, max 50
 }
 export interface NodeRule {
   id: number; configuration_id: number; configuration_name: string;
   phase: 'stage' | 'live';
-  node_id: number; port: number;                    // listen port on this node
+  kind: 'kernel' | 'tunnel';                        // tunnel: the entry of a configuration through the node's Xray tunnel
+  node_id: number; port: number;                    // listen port on this node; 0 for tunnel rules
   host: string; tport: number;                      // next hop
   route: string;                                    // "v2,<inHost>,<srcLocal|->,<device|->,<gateway|->" or ""
+}
+
+/** Xray tunnel entry of an active node, for CDN origin pull (admin only). */
+export type TunnelProtocol = 'vmess' | 'vless' | 'trojan';
+export type TunnelTransport = 'ws' | 'httpupgrade' | 'grpc';
+export interface TunnelSettings {
+  protocol: TunnelProtocol; transport: TunnelTransport;
+  listen: string;                   // "" = all IPv4 and IPv6 addresses, else an IP literal
+  port: number;                     // listen port, within the node's allowed ports
+  path: string;                     // WS/HTTPUpgrade path, or the gRPC serviceName
+  origin: 'http' | 'https';         // how the CDN pulls from the node
+  cert: 'self' | 'pem' | '';        // '' when origin is http
+  cert_pem: string;
+  key_pem: string;                  // write-only: always "" in responses
+  has_key: boolean;
+  egress: string;                   // "@auto" or a node address id
+  domain: string;                   // host clients connect to
+  client_port: number; client_tls: boolean;
+  sni: string; host: string;        // "" = same as domain
+}
+export interface TunnelStatus {
+  state?: 'installing' | 'running' | 'error' | 'stopped';   // absent until the agent reports
+  error?: string; version?: string;
+  cert_domain?: string; cert_expires?: string;
+  current: boolean;                 // the agent runs the latest settings
+  at: Epoch | null;                 // when the state last changed
+}
+export type NodeTunnel =
+  | { enabled: false; supported: boolean }          // supported: the agent can run a tunnel; enabling is refused otherwise
+  | { enabled: true; supported: boolean; settings: TunnelSettings; warnings: string[];
+      users: string[];                              // links and configurations using the tunnel
+      status: TunnelStatus; xray: string };         // xray: the version the panel deploys
+/** POST nodes/{id}/tunnel: blank or omitted fields are generated or keep their value; key_pem "" keeps the stored key. */
+export type TunnelSave = Partial<Omit<TunnelSettings, 'port' | 'client_port' | 'has_key'>> & { port?: number | ''; client_port?: number };
+/** What the link editor shows of a node's tunnel. */
+export interface TunnelSummary {
+  protocol: TunnelProtocol; transport: TunnelTransport;
+  listen: string;                   // "全部地址" when listening on all addresses
+  port: number; egress: string; domain: string;
 }
 
 export interface Telemetry {
@@ -222,7 +263,8 @@ export interface Vertex {
   node_id?: number;                     // entry, node
   target_id?: number;                   // target
   weight?: number;                      // entry/node: copied from the node (read-only); direct: own weight (-100000..100000)
-  address?: string | null;              // entry only: receiving address id (auto-selected when the node has exactly one)
+  address?: string | null;              // entry only: receiving address id (auto-selected when the node has exactly one); optional in tunnel mode
+  forward?: 'tunnel';                   // entry only, admins: forward through the node's Xray tunnel; absent = kernel. address and outgoing bindings are kept but unused
   in_address?: string; out_address?: string;   // optional UI defaults, kept only if valid (out may be "@auto")
   layer?: number | null;                // set by arrange(): column index, null for direct / unplaced
   runtime_only?: true;                  // view_graph only: vertex removed from the design but still in an applied route
@@ -240,6 +282,7 @@ export interface PaletteNode {
   addresses: NodeAddress[];
   network: { addresses: { local: string; device: string }[]; sampled_at: Epoch | null; complete: boolean };
   mode: 'active' | 'passive'; status: NodeStatus;
+  tunnel?: TunnelSummary | null;   // admins only: null = no tunnel; absent for sub-accounts
 }
 export interface PaletteTarget {          // raw row: NOTE params is a JSON *string* here, and there is no uri/configs
   id: number; name: string; type: Target['type']; host: string; port: number;
@@ -282,16 +325,18 @@ export interface ConfigView {
   pending_path: VertexId[];        // desired route when state != 'active' ([] otherwise)
   active_graph: Graph | null;      // sub-graph of the applied path (snapshot at apply time)
   pending_graph: Graph | null;     // sub-graph of the desired path, when state != 'active'
-  port: number | null;             // entry listen port (applied, else desired, else null)
+  port: number | null;             // entry listen port (applied, else desired, else null); null for tunnel entries
+  tunnel: boolean;                 // the entry forwards through its node's Xray tunnel
   connection: Connection | null;   // how clients reach it; null until applied / while deleting
   target_address: TargetAddress | null;   // effective target endpoint
   failover: FailoverStatus;
 }
 export interface Connection {
-  protocol: 'endpoint' | 'shadowsocks' | 'vless-enc';
-  host: string; port: number;      // entry node host + entry port
+  protocol: 'endpoint' | 'shadowsocks' | 'vless-enc' | TunnelProtocol;   // tunnel entries speak the tunnel's protocol
+  host: string; port: number;      // entry node host + entry port; for tunnels the connection domain and port
   uri: string;                     // "host:port" for endpoint, else share link named after the configuration
   method?: string; password?: string; uuid?: string;
+  tunnel?: true;
 }
 export type FailoverStatus = {} | {
   phase: 'pending' | 'retry' | 'unavailable' | 'paused' | 'done';

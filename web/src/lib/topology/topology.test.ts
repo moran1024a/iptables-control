@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AUTO, type Graph, type PaletteNode, type PaletteTarget, type Vertex } from '$lib/types';
 import { byCodePoint, entryStyles, hashId, PALETTE } from './colors';
-import { addVertex, connect, freePosition, insertDirect, receiveAddress, removeEdge, removeVertex, replaceResource, setEdgeAddress, setPort } from './edit';
+import { addVertex, connect, freePosition, insertDirect, receiveAddress, removeEdge, removeVertex, replaceResource, setEdgeAddress, setForward, setPort } from './edit';
 import { createHistory, HISTORY_LIMIT, record, redo, undo } from './history';
 import { addressRow, boxesOf, cardHeight, catalogOf, emptyGraph, layerLabels, portAddress, portPoint, worldOf, type Box } from './model';
 import { arrowHead, pathBlocked, roundedPath, routeConnections, routeSpans, routeWires, simplify } from './routing';
@@ -130,6 +130,16 @@ describe('validate', () => {
     expect(messages(g2)).toContain('权重须为 -100000 至 100000 的整数');
     expect(messages(setPort(base(), 'e', 't', 70000))).toContain('端口必须是 1–65535 的整数');
   });
+  it('lets a tunnel entry go without a receive IP or entry port, only on a node with a tunnel', () => {
+    const tunnel = { protocol: 'vmess' as const, transport: 'ws' as const, listen: '全部地址', port: 10050, egress: AUTO, domain: 'cdn.example.com' };
+    const admin = catalogOf({ nodes: [{ ...node(3, '双 IP', ['main', 'alt']), tunnel }, { ...node(1, '入口甲'), tunnel: null }], targets: [target(1, '目标')] });
+    const g = setPort(graph([v('e', 'entry', { node_id: 3, forward: 'tunnel' }), v('t', 'target', { target_id: 1 })], [['e', 't']]), 'e', 't', 70000);
+    expect(validate(g, admin)).toEqual([]);
+    expect(validate(setForward(g, 'e', false), admin).map((i) => i.message)).toEqual(['请选择「双 IP」的接收 IP', '端口必须是 1–65535 的整数']);
+    expect(validate(replaceResource(setForward(g, 'e', true), admin, 'e', 3), admin)).toEqual([]);
+    const off = { ...g, vertices: [v('e', 'entry', { node_id: 1, forward: 'tunnel' }), g.vertices[1]] };
+    expect(validate(off, admin).map((i) => i.message)).toEqual(['「入口甲」未启用隧道转发']);
+  });
   it('detects cycles and warns about vertices on no entry-target walk', () => {
     const g = base();
     const cyc = { ...g, edges: [...g.edges, ['m', 'n'] as [string, string], ['n', 'm'] as [string, string]] };
@@ -207,6 +217,17 @@ describe('edit', () => {
     expect(Object.keys(g.bindings).sort()).toEqual(['d/m', 'e/d', 'm/t']);
     expect(removeVertex(setPort(base(), 'e', 't', 8080), 't').graph!.ports).toEqual({});
     expect(setPort(setPort(base(), 'e', 't', 8080), 'e', 't', null).ports).toEqual({});
+  });
+  it('switches an entry between kernel and tunnel forwarding, keeping its choices', () => {
+    const g = setForward(base(), 'e', true);
+    expect(g.vertices[0]).toMatchObject({ forward: 'tunnel', address: 'main' });
+    expect(g.bindings['e/n']).toEqual(base().bindings['e/n']);
+    const back = setForward(g, 'e', false);
+    expect(back.vertices[0]).toEqual(base().vertices[0]);
+    // Tunnel mode follows a replaced node only when that node has a tunnel too.
+    const withTunnel = catalogOf({ nodes: [{ ...node(2, '中转乙'), tunnel: { protocol: 'vless', transport: 'grpc', listen: '全部地址', port: 1, egress: AUTO, domain: 'x' } }], targets: [] });
+    expect(replaceResource(g, withTunnel, 'e', 2).vertices[0].forward).toBe('tunnel');
+    expect(replaceResource(g, cat, 'e', 2).vertices[0].forward).toBeUndefined();
   });
   it('replaces a resource and re-defaults its addresses', () => {
     const g = replaceResource(setEdgeAddress(base(), ['d', 'm'], 'in', 'alt'), cat, 'm', 2);
@@ -410,6 +431,11 @@ describe('runtime', () => {
     expect(entriesThrough(routes).has('m')).toBe(false);
     expect([...usedPorts(routes, g).get('n')!.in]).toEqual(['main']);
     expect([...usedPorts(routes, g).get('e')!.in]).toEqual(['main']);
+    // A tunnel entry uses its tunnel's listen address and egress, not the ones kept on the card.
+    const tg = setForward(g, 'e', true);
+    const tunnelled = routesOf({ configurations: [{ ...(config(1, ['e', 'n', 't']) as object), active_graph: tg } as never] });
+    expect(usedPorts(tunnelled, tg).get('e')).toBeUndefined();
+    expect([...usedPorts(tunnelled, tg).get('n')!.in]).toEqual(['main']);
     expect(pathSummary(['e', 'n', 't'], g, cat)).toEqual({ text: '中转乙', full: '入口甲 → 中转乙 → 目标' });
     expect(pathSummary(['e', 't'], g, cat).text).toBe('direct');
     expect(pathSummary([], g, cat).text).toBe('等待生效');

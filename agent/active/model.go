@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,7 +24,7 @@ import (
 	"time"
 )
 
-const version = "0.7.0"
+const version = "0.7.1-rc.1"
 const tableName = "ictl_active"
 
 type M = map[string]any
@@ -38,6 +39,8 @@ type Rule struct {
 	IP          string `json:"ip"`
 	ListenIP    string `json:"listen_ip,omitempty"`
 	LocalListen bool   `json:"local_listen,omitempty"`
+	Kind        string `json:"kind,omitempty"` // "tunnel" for an Xray user; empty or "kernel" otherwise.
+	Spec        string `json:"spec,omitempty"`
 }
 type Config struct {
 	Generation int64  `json:"generation"`
@@ -45,6 +48,8 @@ type Config struct {
 	Rules      []Rule `json:"rules"`
 	Retired    []Rule `json:"retired,omitempty"`
 	Epoch      string `json:"epoch"`
+	Tunnel     string `json:"tunnel,omitempty"` // The canonical spec text, hashed as sent.
+	Users      []Rule `json:"users,omitempty"`  // Tunnel rules, kept out of nftables.
 }
 type Agent struct {
 	proxyFile      string
@@ -71,6 +76,8 @@ type Agent struct {
 	lastMetrics    time.Time
 	quality        string
 	autoUpdate     bool
+	tunnel         tunnelState
+	xrayInstalling bool
 }
 
 func randomID() string {
@@ -272,6 +279,7 @@ func loadAgent(root, conf string) (*Agent, error) {
 func parseConfig(data []byte, gen int64) (Config, error) {
 	c := Config{Generation: gen}
 	s := bufio.NewScanner(bytes.NewReader(data))
+	s.Buffer(nil, len(data)+1) // A tunnel line carries certificates.
 	if !s.Scan() {
 		return c, errors.New("缺少配置头")
 	}
@@ -281,9 +289,16 @@ func parseConfig(data []byte, gen int64) (Config, error) {
 		return c, errors.New("配置头无效")
 	}
 	for s.Scan() {
+		if spec, ok := strings.CutPrefix(s.Text(), "tunnel "); ok {
+			c.Tunnel = spec
+			continue
+		}
 		p := strings.Fields(s.Text())
 		if len(p) == 0 {
 			continue
+		}
+		if len(p) > 5 && p[1] == "tunnel" {
+			p = strings.SplitN(s.Text(), " ", 6) // The user's JSON may hold spaces.
 		}
 		if len(p) != 5 && len(p) != 6 {
 			return c, errors.New("配置行无效")
@@ -301,7 +316,12 @@ func parseConfig(data []byte, gen int64) (Config, error) {
 			return c, e
 		}
 		r := Rule{ID: id, Protocol: p[1], Port: port, Host: p[3], TargetPort: tp}
-		if len(p) == 6 {
+		if p[1] == "tunnel" {
+			r.Kind, r.Protocol = "tunnel", ""
+			if len(p) == 6 {
+				r.Spec = p[5]
+			}
+		} else if len(p) == 6 {
 			r.Route = p[5]
 		}
 		c.Rules = append(c.Rules, r)
@@ -314,7 +334,20 @@ func parseConfig(data []byte, gen int64) (Config, error) {
 func validateConfig(c Config) error {
 	lines := []string{}
 	seen := map[int]bool{}
-	for _, r := range c.Rules {
+	// The server hashes every rule in ID order, then the tunnel spec.
+	all := append(append([]Rule{}, c.Rules...), c.Users...)
+	sort.SliceStable(all, func(i, j int) bool { return all[i].ID < all[j].ID })
+	for _, r := range all {
+		if r.Kind == "tunnel" {
+			if r.ID < 1 || r.Port != 0 || r.TargetPort < 1 || r.TargetPort > 65535 || len(r.Host) > 253 || r.Host == "" || strings.ContainsAny(r.Host, " \t\n/:;\"'\\") || c.Tunnel == "" {
+				return errors.New("隧道转发配置无效")
+			}
+			if _, e := parseUser(r.Spec); e != nil {
+				return e
+			}
+			lines = append(lines, fmt.Sprintf("%d tunnel %d %s %d %s", r.ID, r.Port, r.Host, r.TargetPort, r.Spec))
+			continue
+		}
 		if r.ID < 1 || r.Port < 1 || r.Port > 65535 || r.TargetPort < 1 || r.TargetPort > 65535 || len(r.Host) > 253 || r.Host == "" || strings.ContainsAny(r.Host, " \t\n/:;\"'\\") {
 			return errors.New("转发配置无效")
 		}
@@ -333,6 +366,10 @@ func validateConfig(c Config) error {
 			line += " " + r.Route
 		}
 		lines = append(lines, line)
+	}
+	// A tunnel spec this agent cannot run is the tunnel's status, not the node's.
+	if c.Tunnel != "" {
+		lines = append(lines, "tunnel "+c.Tunnel)
 	}
 	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
 	if c.Hash != hex.EncodeToString(sum[:])[:12] {
@@ -354,7 +391,7 @@ func (a *Agent) resolve(c *Config) error {
 		a.dns = map[string]dnsResult{}
 	}
 	cached := map[string]string{}
-	for _, old := range a.config.Rules {
+	for _, old := range append(append([]Rule{}, a.config.Rules...), a.config.Users...) {
 		if net.ParseIP(old.IP).To4() != nil {
 			cached[old.Host] = old.IP
 		}
@@ -400,6 +437,12 @@ func (a *Agent) resolve(c *Config) error {
 		log.Printf("DNS 解析失败，使用缓存: %s -> %s", host, cached[host])
 		resolved[host] = cached[host]
 		return cached[host], nil
+	}
+	for i := range c.Users {
+		var err error
+		if c.Users[i].IP, err = lookup(c.Users[i].Host); err != nil {
+			return err
+		}
 	}
 	for i := range c.Rules {
 		r := &c.Rules[i]

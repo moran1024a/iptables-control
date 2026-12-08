@@ -15,7 +15,7 @@
 set -euo pipefail
 umask 077
 
-VERSION="0.7.0"
+VERSION="0.7.1-rc.1"
 REGISTRY="ghcr.io"
 MIRROR_REGISTRY="ghcr.nju.edu.cn"
 REPO="moran1024a/ictl-server"
@@ -256,8 +256,11 @@ docker run -d --name "$NAME" --restart unless-stopped \
   -p "$bind_prefix$PORT:8730" -v "$DATA_MOUNT" "$IMAGE" >/dev/null
 
 healthy=0 health_error=""
-for _ in $(seq 1 40); do
+# 升级时服务端先备份并迁移数据库，之后才就绪；较大的数据库需要几分钟。容器重启说明启动失败。
+for i in $(seq 1 1200); do
   if health_error="$(docker exec "$NAME" python3 /app/ictl-server.py health 2>&1)"; then healthy=1; break; fi
+  [ "$(docker container inspect -f '{{.RestartCount}}' "$NAME" 2>/dev/null)" = 0 ] || break
+  [ "$i" -ne 40 ] || echo "服务端仍在启动：升级数据库前会先备份，较大的数据库需要几分钟，请稍候…"
   sleep 0.5
 done
 if [ "$healthy" -ne 1 ]; then

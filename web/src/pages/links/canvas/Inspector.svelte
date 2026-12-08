@@ -10,14 +10,15 @@
   import X from '@lucide/svelte/icons/x';
   import { signed } from '$lib/format';
   import { NODE_STATUS } from '$lib/status';
-  import { replaceResource, setEdgeAddress, setEntryAddress, setPort, setWeight } from '$lib/topology/edit';
-  import { addressesOf, addressText, boundAddress, connections, nodeOf, vertexName, vertexOf, type AddressRow, type Catalog } from '$lib/topology/model';
+  import { replaceResource, setEdgeAddress, setEntryAddress, setForward, setPort, setWeight } from '$lib/topology/edit';
+  import { addressesOf, addressText, boundAddress, connections, nodeOf, tunnelEntry, vertexName, vertexOf, type AddressRow, type Catalog } from '$lib/topology/model';
   import type { Issue } from '$lib/topology/rules';
   import { AUTO, type Graph, type NodeAddress, type PaletteNode, type TopologyResources } from '$lib/types';
   import Badge from '$ui/Badge.svelte';
   import Button from '$ui/Button.svelte';
   import Field from '$ui/Field.svelte';
   import Input from '$ui/Input.svelte';
+  import Segmented from '$ui/Segmented.svelte';
   import Select from '$ui/Select.svelte';
 
   type Props = {
@@ -43,6 +44,10 @@
   const from = $derived(edge ? vertexOf(graph, edge[0]) : undefined);
   const to = $derived(edge ? vertexOf(graph, edge[1]) : undefined);
   const node = $derived(nodeOf(vertex, cat));
+  // Only administrators get `tunnel` on nodes; a tunnel entry whose tunnel is gone can still switch back.
+  const canTunnel = $derived(vertex?.kind === 'entry' && !!node && node.tunnel !== undefined && (!!node.tunnel || tunnelEntry(vertex)));
+  /** The tunnel an edge leaves through, when it starts at a tunnel entry. */
+  const fromTunnel = $derived(tunnelEntry(from) ? nodeOf(from, cat)?.tunnel : undefined);
   const mine = $derived(
     issues.filter((i) => (vertex && i.vertex === vertex.id && (!i.edge || i.level === 'error')) || (edge && i.edge && i.edge[0] === edge[0] && i.edge[1] === edge[1])),
   );
@@ -96,6 +101,12 @@
   });
 
   const number = (text: string) => (text.trim() === '' ? NaN : Number(text));
+  const listenText = (t: { listen: string; port: number }) => `${t.listen.includes(':') ? `[${t.listen}]` : t.listen}:${t.port}`;
+  const egressText = (egress: string, rows: AddressRow[]) => {
+    if (egress === AUTO) return '自动出口';
+    const address = rows.find((a) => a.id === egress);
+    return address ? addressLabel(address) : egress;
+  };
   const pendingVertex = $derived(vertexOf(graph, pending));
 </script>
 
@@ -158,7 +169,39 @@
           全局权重 {signed(node.weight)}（在节点页修改）
         </p>
       {/if}
-      {#if vertex.kind === 'entry'}
+      {#if canTunnel}
+        <Field label="入口转发方式" hint={tunnelEntry(vertex) ? '客户端经 CDN 连接节点的隧道，由 Xray 转发到下一跳' : '由节点内核直接转发入口端口'}>
+          {#snippet children()}
+            <fieldset {disabled} class="min-w-0">
+              <Segmented
+                value={tunnelEntry(vertex) ? 'tunnel' : 'kernel'}
+                options={[
+                  { value: 'kernel', label: '内核转发' },
+                  { value: 'tunnel', label: '隧道转发' },
+                ]}
+                label="入口转发方式"
+                onchange={(value) => apply(setForward(graph, vertex.id, value === 'tunnel'))}
+              />
+            </fieldset>
+          {/snippet}
+        </Field>
+      {/if}
+      {#if vertex.kind === 'entry' && tunnelEntry(vertex)}
+        {@const tunnel = node?.tunnel}
+        {#if tunnel}
+          <Field label="监听地址" hint="隧道的设置，在节点页修改">
+            {#snippet children({ id })}
+              <Input {id} mono disabled value={listenText(tunnel)} />
+            {/snippet}
+          </Field>
+          <Field label="发出 IP">
+            {#snippet children({ id })}
+              <Input {id} disabled value={egressText(tunnel.egress, addressesOf(graph, vertex, cat))} />
+            {/snippet}
+          </Field>
+          <p class="text-xs leading-relaxed text-fg-muted">客户端连接 <code class="font-mono break-all">{tunnel.domain}</code>，不占用入口端口。目标需要是 SS、SS2022 或 VLESS ENC。</p>
+        {/if}
+      {:else if vertex.kind === 'entry'}
         {@const rows = addressesOf(graph, vertex, cat)}
         <Field label="入口接收 IP" error={mine.find((i) => i.message.includes('接收 IP'))?.message}>
           {#snippet children({ id, invalid })}
@@ -196,7 +239,13 @@
       {/if}
       <Button variant="danger-ghost" size="sm" {disabled} onclick={onremove}><Trash2 />删除</Button>
     {:else if edge && from && to}
-      {#if from.kind !== 'direct'}
+      {#if fromTunnel}
+        <Field label="发出 IP" hint="隧道转发使用隧道的出口设置">
+          {#snippet children({ id })}
+            <Input {id} disabled value={egressText(fromTunnel.egress, addressesOf(graph, from, cat))} />
+          {/snippet}
+        </Field>
+      {:else if from.kind !== 'direct'}
         <Field label="发出 IP" hint="自动出口由系统路由决定源地址">
           {#snippet children({ id })}
             <Select {id} {disabled} value={boundAddress(graph, edge, 'out') ?? AUTO} options={egressOptions} class="w-full" onchange={(e) => apply(setEdgeAddress(graph, edge, 'out', e.currentTarget.value))} />

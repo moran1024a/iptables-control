@@ -64,8 +64,11 @@
             {/if}
           </div>
           <div class="col-start-2 flex min-w-0 items-center gap-1 lg:col-start-4">
+            {#if c.tunnel}
+              <span class="shrink-0 rounded-sm border px-1 text-2xs leading-4 font-medium text-fg-muted" title="入口经节点的隧道转发，不占用入口端口">隧道</span>
+            {/if}
             {#if c.connection}
-              <code class="truncate text-xs text-fg-muted" title="入口地址">{c.connection.host}:{c.connection.port}</code>
+              <code class="truncate text-xs text-fg-muted" title={c.tunnel ? '隧道连接地址' : '入口地址'}>{c.connection.host}:{c.connection.port}</code>
               <CopyButton text={c.connection.uri} size="xs" />
             {:else if c.port}
               <code class="text-xs text-fg-muted" title="入口端口">:{c.port}</code>
