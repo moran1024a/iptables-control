@@ -806,7 +806,7 @@
     "expires_at": null,
     "must_change": false,
     "username": "admin",
-    "version": "0.7.1-rc.3"
+    "version": "0.7.1-rc.4"
    }
   ],
   "admin GET nodes": [
@@ -1797,8 +1797,8 @@
       "ts": 1796311071
      }
     ],
-    "forward_version": "0.7.1-rc.1",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.3/install-agent.sh",
+    "forward_version": "0.7.1-rc.4",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.4/install-agent.sh",
     "node": {
      "addr": "192.0.2.1",
      "addresses": [
@@ -2248,9 +2248,10 @@
     },
     "tunnel": {
      "enabled": false,
-     "supported": false
+     "supported": false,
+     "xhttp": false
     },
-    "version": "0.7.1-rc.3"
+    "version": "0.7.1-rc.4"
    }
   ],
   "admin GET nodes/2": [
@@ -2288,8 +2289,8 @@
       "ts": 1796311131
      }
     ],
-    "forward_version": "0.7.1-rc.1",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.3/install-agent.sh",
+    "forward_version": "0.7.1-rc.4",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.4/install-agent.sh",
     "node": {
      "addr": "192.0.2.2",
      "addresses": [
@@ -2640,9 +2641,10 @@
     },
     "tunnel": {
      "enabled": false,
-     "supported": false
+     "supported": false,
+     "xhttp": false
     },
-    "version": "0.7.1-rc.3"
+    "version": "0.7.1-rc.4"
    }
   ],
   "admin GET nodes/3": [
@@ -2668,8 +2670,8 @@
       "ts": 1796311131
      }
     ],
-    "forward_version": "0.7.1-rc.1",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.3/install-agent.sh",
+    "forward_version": "0.7.1-rc.4",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.4/install-agent.sh",
     "node": {
      "addr": "192.0.2.3",
      "addresses": [
@@ -2970,9 +2972,10 @@
     },
     "tunnel": {
      "enabled": false,
-     "supported": false
+     "supported": false,
+     "xhttp": false
     },
-    "version": "0.7.1-rc.3"
+    "version": "0.7.1-rc.4"
    }
   ],
   "admin GET nodes/4": [
@@ -2985,8 +2988,8 @@
       "ts": 1796311131
      }
     ],
-    "forward_version": "0.7.1-rc.1",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.3/install-agent.sh",
+    "forward_version": "0.7.1-rc.4",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.4/install-agent.sh",
     "node": {
      "addr": "192.0.2.4",
      "addresses": [
@@ -3120,9 +3123,10 @@
     },
     "tunnel": {
      "enabled": false,
-     "supported": false
+     "supported": false,
+     "xhttp": false
     },
-    "version": "0.7.1-rc.3"
+    "version": "0.7.1-rc.4"
    }
   ],
   "admin GET nodes/5": [
@@ -3136,7 +3140,7 @@
      }
     ],
     "forward_version": "0.7.0",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.3/install-agent.sh",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.4/install-agent.sh",
     "node": {
      "addr": "de.example.com",
      "addresses": [
@@ -3394,9 +3398,10 @@
     },
     "tunnel": {
      "enabled": false,
-     "supported": false
+     "supported": false,
+     "xhttp": false
     },
-    "version": "0.7.1-rc.3"
+    "version": "0.7.1-rc.4"
    }
   ],
   "admin GET nodes/6": [
@@ -3409,8 +3414,8 @@
       "ts": 1796311131
      }
     ],
-    "forward_version": "0.7.1-rc.1",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.3/install-agent.sh",
+    "forward_version": "0.7.1-rc.4",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.4/install-agent.sh",
     "node": {
      "addr": "192.0.2.6",
      "addresses": [
@@ -3560,9 +3565,10 @@
     },
     "tunnel": {
      "enabled": false,
-     "supported": false
+     "supported": false,
+     "xhttp": false
     },
-    "version": "0.7.1-rc.3"
+    "version": "0.7.1-rc.4"
    }
   ],
   "admin GET nodes/7": [
@@ -3575,8 +3581,8 @@
       "ts": 1796311131
      }
     ],
-    "forward_version": "0.7.1-rc.1",
-    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.3/install-agent.sh",
+    "forward_version": "0.7.1-rc.4",
+    "installer_url": "https://github.com/moran1024a/iptables-control/releases/download/v0.7.1-rc.4/install-agent.sh",
     "node": {
      "addr": "192.0.2.7",
      "addresses": [
@@ -3855,20 +3861,21 @@
     },
     "tunnel": {
      "enabled": false,
-     "supported": false
+     "supported": false,
+     "xhttp": false
     },
-    "version": "0.7.1-rc.3"
+    "version": "0.7.1-rc.4"
    }
   ],
   "admin GET settings": [
    200,
    {
     "components": {
-     "active_agent": "0.7.1-rc.1",
+     "active_agent": "0.7.1-rc.4",
      "api": 3,
      "manager": "0.7.0",
      "passive_agent": "0.7.0",
-     "server": "0.7.1-rc.3",
+     "server": "0.7.1-rc.4",
      "standalone": "0.7.0",
      "supported_apis": [
       2,
@@ -3896,7 +3903,7 @@
     "public_url": "",
     "sync_path": "/33b75f4ff8509f1763658f06",
     "username": "admin",
-    "version": "0.7.1-rc.3"
+    "version": "0.7.1-rc.4"
    }
   ],
   "admin GET subscriptions": [
@@ -8837,7 +8844,7 @@
     "expires_at": 2111671131,
     "must_change": false,
     "username": "alice",
-    "version": "0.7.1-rc.3"
+    "version": "0.7.1-rc.4"
    }
   ],
   "child GET nodes": [

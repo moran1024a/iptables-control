@@ -4,7 +4,7 @@
 
 **当前版本为 0.7.0**，支持子账户（到期、流量额度与重置周期）、可视化拓扑、多入口与多目标、权重灾备、订阅、7 天网络质量图和链路诊断。主动节点使用 Go + nftables，被动节点使用 Bash + iptables。
 
-**测试版：0.7.1-rc.3** 已发布。0.7.1 新增[隧道转发](#隧道转发)：主动节点可运行 Xray，作为 CDN 回源的链路入口。rc.2 起，共用节点的配置合并同步，被动远程唤醒更快，节点标签可排序，Mihomo 订阅转换也有修正；rc.3 起，隧道 VMess 链接固定使用 aes-128-gcm 加密，兼容 sing-box。只需更新服务端，开启自动更新的主动节点会自行升级；被动 Agent、管理器、唤醒组件和单机脚本不变。数据库升级到 611 后，回退须恢复升级前备份。详见 [Releases](https://github.com/moran1024a/iptables-control/releases) 和[更新记录](CHANGELOG.md)。下文命令仍使用正式版 0.7.0。
+**测试版：0.7.1-rc.4** 已发布。0.7.1 新增[隧道转发](#隧道转发)：主动节点可运行 Xray，作为 CDN 回源的链路入口。rc.2 起，共用节点的配置合并同步，被动远程唤醒更快，节点标签可排序，Mihomo 订阅转换也有修正；rc.3 起，隧道 VMess 链接固定使用 aes-128-gcm 加密，兼容 sing-box；rc.4 起，隧道转发支持 VLESS + XHTTP（含 stream-one），Mihomo 订阅转换更宽松，被动节点可在详情页立即同步。只需更新服务端，开启自动更新的主动节点会自行升级；被动 Agent、管理器、唤醒组件和单机脚本不变。数据库升级到 611 后，回退须恢复升级前备份。详见 [Releases](https://github.com/moran1024a/iptables-control/releases) 和[更新记录](CHANGELOG.md)。下文命令仍使用正式版 0.7.0。
 
 [下载版本](https://github.com/moran1024a/iptables-control/releases) · [更新记录](CHANGELOG.md) · [问题反馈](https://github.com/moran1024a/iptables-control/issues)
 
@@ -169,7 +169,7 @@ sudo systemctl disable --now ipt-forward-selfcheck.timer ipt-forward-selfcheck.s
 
 外部导入支持九类：**SS／SS2022、VMess、VLESS、Trojan、Hysteria2、TUIC v5、AnyTLS、SOCKS5、HTTP／HTTPS**。只支持单节点链接，不导入第三方订阅地址；外部配置由客户端直接连接。
 
-在“订阅”新增订阅，勾选所需 C／E 配置，复制 Mihomo 或 v2rayN 订阅链接到客户端。页面会提示协议兼容情况；HTTP／HTTPS 代理仅导出到 Mihomo，纯 IP＋端口的 C 配置不能作为代理订阅项。
+在“订阅”新增订阅，勾选所需 C／E 配置，复制 Mihomo 或 v2rayN 订阅链接到客户端。页面会提示协议兼容情况：转换到 Mihomo 时，链接中 Mihomo 用不到的参数会被忽略，只有 Mihomo 不支持的协议或传输方式不能导出；HTTP／HTTPS 代理仅导出到 Mihomo，纯 IP＋端口的 C 配置不能作为代理订阅项。
 
 订阅链接包含获取代理凭据的权限，请勿公开分享。
 
@@ -177,8 +177,9 @@ sudo systemctl disable --now ipt-forward-selfcheck.timer ipt-forward-selfcheck.s
 
 主动节点可以运行 Xray，作为链路入口接收 CDN／SCDN 回源：客户端经 TLS 连接 CDN 域名，CDN 回源到入口节点，入口再按链路把流量送往后续节点和目标。仅管理员可用，子账户看不到隧道信息。
 
-1. **启用**：在节点详情的「隧道转发」卡片启用，选择协议（VMess、VLESS、Trojan）、传输方式（WS、HTTPUpgrade、gRPC）和回源方式（HTTP 或 HTTPS）。HTTPS 使用节点生成的自签证书，或粘贴 PEM 证书和私钥，私钥保存后不再显示。节点从服务端下载固定版本的 Xray（v26.11.9），以 `ictl-xray` 服务运行。
+1. **启用**：在节点详情的「隧道转发」卡片启用，选择协议（VMess、VLESS、Trojan）、传输方式（WS、HTTPUpgrade、gRPC，VLESS 另可选 XHTTP）和回源方式（HTTP 或 HTTPS）。HTTPS 使用节点生成的自签证书，或粘贴 PEM 证书和私钥，私钥保存后不再显示。节点从服务端下载固定版本的 Xray（v26.11.9），以 `ictl-xray` 服务运行。
 2. **连接信息**：填写 CDN 上的域名、端口（默认 443）、客户端 TLS、SNI 和 Host，用于生成客户端链接。路径或 serviceName、监听地址和端口、出口在高级设置中，留空自动生成：默认监听全部 IPv4 和 IPv6 地址，端口在节点端口范围内随机。
+   XHTTP 可选模式 auto、packet-up、stream-up 或 stream-one，写入客户端链接；节点接收所有模式，只有上行用 GET、或上行数据放在 Cookie 或请求头时为 packet-up。「XHTTP 参数」可调整填充、会话 ID、序号、上行方式和分块、连接复用（xmux）、自定义请求头等 Xray 参数，均有默认值，留空即为 Xray 的默认值；两端共用的参数同时写入节点和链接的 `extra`，只作用于客户端的参数只写入链接。上行数据放在 Cookie 或请求头时，单次上行默认 4000 字节，以符合 Xray 默认的请求头大小限制；填充和这类上行超出节点的最大请求头字节时不能保存。
 3. **CDN**：回源地址指向节点 IP 和监听端口，回源协议与所选回源方式一致。gRPC 需要 CDN 支持 gRPC 回源。
 4. **链路**：在链路编辑器选中入口，把「入口转发方式」改为「隧道转发」。目标须为 SS、SS2022 或 VLESS ENC。隧道模式下入口的接收地址和端口由隧道决定，切回内核转发后恢复原设置；入口之后的中转、灾备和路径切换不变。
 5. **使用**：配置显示“已应用”后复制链接或加入订阅。每个配置有独立的凭据和流量统计，额度和暂停与内核转发相同。「重置凭据」立即使经该隧道的全部旧链接失效，客户端需重新导入或更新订阅。
@@ -194,7 +195,7 @@ VLESS 和 Trojan 本身不加密，HTTP 回源时 CDN 到节点一段为明文�
 
 切换模式：在面板修改节点模式，然后到节点执行 `sudo ictl --sync` 确认。交接失败时按提示运行 `sudo ictl --recover`，不要手动删除交接记录。
 
-**被动远程唤醒默认关闭。** 先在节点运行 `sudo ictl --wake-settings`，填写 UDP 端口和服务端实际出口 IP 白名单；再在面板为对应节点填写相同端口并启用，同时放行云安全组。配置变更后会自动触发同步，30 秒内未确认则等待手动同步。远程唤醒不升级程序、不确认模式切换。
+**被动远程唤醒默认关闭。** 先在节点运行 `sudo ictl --wake-settings`，填写 UDP 端口和服务端实际出口 IP 白名单；再在面板为对应节点填写相同端口并启用，同时放行云安全组。配置变更后会自动触发同步，30 秒内未确认则等待手动同步；也可以在节点详情页点击“立即同步”随时唤醒一次。远程唤醒不升级程序、不确认模式切换。
 
 两种 Agent 都可与 `ipt.sh` 共存，各自管理自己的规则。入站端口不可冲突；Agent 同时占用 TCP 和 UDP。冲突时保留原规则并报错，手动调整端口后重新同步。
 

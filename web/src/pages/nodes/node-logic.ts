@@ -1,7 +1,7 @@
 // Pure helpers for the node pages: install command, address rows, validation and result formatting.
 import { dateTime, shellQuote } from '$lib/format';
 import type { Tone } from '$ui/Badge.svelte';
-import { AUTO, type MetricWindow, type NodeAddress, type NodeDetail, type NodeRule, type TunnelSave, type TunnelSettings, type TunnelStatus } from '$lib/types';
+import { AUTO, type MetricWindow, type NodeAddress, type NodeDetail, type NodeRule, type TunnelSave, type TunnelSettings, type TunnelStatus, type TunnelXhttp } from '$lib/types';
 
 type Node = NodeDetail['node'];
 type Network = Node['network'];
@@ -241,7 +241,116 @@ export const TUNNEL_TRANSPORTS = [
   { value: 'ws', label: 'WebSocket' },
   { value: 'httpupgrade', label: 'HTTPUpgrade' },
   { value: 'grpc', label: 'gRPC' },
+  { value: 'xhttp', label: 'XHTTP' },
 ] as const;
+export const XHTTP_MODES = ['auto', 'packet-up', 'stream-up', 'stream-one'] as const;
+
+/** XHTTP form values: mode, every field below by Xray's name (xmux ones too), headers as "Name: value" lines. */
+export type XhttpDraft = Record<string, string | boolean>;
+
+/**
+ * An XHTTP setting in the form. Blank means Xray's default, which `fallback` gives as the form shows it.
+ * side: who reads it. "both" goes to the node and into the link, "node" to the node, "client" and "xmux" into the link.
+ */
+export interface XhttpField {
+  key: string;
+  label: string;
+  side: 'both' | 'node' | 'client' | 'xmux';
+  kind: 'text' | 'switch' | 'select' | 'headers';
+  options?: readonly string[];
+  fallback: (x: XhttpDraft) => string;
+  /** Only shown, and only sent, while it has an effect. */
+  shown?: (x: XhttpDraft) => boolean;
+  hint?: string;
+}
+
+const PLACEMENTS = ['path', 'cookie', 'header', 'query'] as const;
+const filled = (x: XhttpDraft, key: string) => String(x[key] ?? '').trim();
+const fixed = (value: string) => () => value;
+const obfs = (x: XhttpDraft) => x.xPaddingObfsMode === true;
+const headerUplink = (x: XhttpDraft) => ['cookie', 'header'].includes(filled(x, 'uplinkDataPlacement'));
+const keyFor = (placement: string, cookie: string, header: string) => (placement === 'header' ? header : cookie);
+
+export const XHTTP_FIELDS: readonly XhttpField[] = [
+  { key: 'xPaddingBytes', label: '填充长度（字节）', side: 'both', kind: 'text', fallback: fixed('100-1000') },
+  { key: 'xPaddingObfsMode', label: '填充混淆', side: 'both', kind: 'switch', fallback: fixed('关闭') },
+  { key: 'xPaddingKey', label: '填充参数名', side: 'both', kind: 'text', fallback: fixed('x_padding'), shown: obfs },
+  { key: 'xPaddingHeader', label: '填充请求头', side: 'both', kind: 'text', fallback: fixed('X-Padding'), shown: obfs },
+  { key: 'xPaddingPlacement', label: '填充位置', side: 'both', kind: 'select', options: ['queryInHeader', 'header', 'cookie', 'query'], fallback: fixed('queryInHeader'), shown: obfs },
+  { key: 'xPaddingMethod', label: '填充方式', side: 'both', kind: 'select', options: ['repeat-x', 'tokenish'], fallback: fixed('repeat-x'), shown: obfs },
+  { key: 'uplinkHTTPMethod', label: '上行请求方法', side: 'both', kind: 'select', options: ['POST', 'PUT', 'PATCH', 'GET'], fallback: fixed('POST'), hint: 'GET 只能用于 packet-up' },
+  { key: 'sessionIDPlacement', label: '会话 ID 位置', side: 'both', kind: 'select', options: PLACEMENTS, fallback: fixed('path') },
+  { key: 'sessionIDKey', label: '会话 ID 键名', side: 'both', kind: 'text', fallback: (x) => keyFor(filled(x, 'sessionIDPlacement'), 'x_session', 'X-Session'), shown: (x) => !['', 'path'].includes(filled(x, 'sessionIDPlacement')) },
+  { key: 'sessionIDTable', label: '会话 ID 字符集', side: 'both', kind: 'text', fallback: fixed('UUID'), hint: '预设 hex、Base62、number 等，或自定义字符' },
+  { key: 'sessionIDLength', label: '会话 ID 长度', side: 'both', kind: 'text', fallback: fixed('16'), shown: (x) => filled(x, 'sessionIDTable') !== '', hint: '最大 64' },
+  { key: 'seqPlacement', label: '序号位置', side: 'both', kind: 'select', options: PLACEMENTS, fallback: fixed('path') },
+  { key: 'seqKey', label: '序号键名', side: 'both', kind: 'text', fallback: (x) => keyFor(filled(x, 'seqPlacement'), 'x_seq', 'X-Seq'), shown: (x) => !['', 'path'].includes(filled(x, 'seqPlacement')) },
+  { key: 'uplinkDataPlacement', label: '上行数据位置', side: 'both', kind: 'select', options: ['auto', 'body', 'cookie', 'header'], fallback: fixed('auto'), hint: 'cookie、header 只能用于 packet-up' },
+  { key: 'uplinkDataKey', label: '上行数据键名', side: 'both', kind: 'text', fallback: (x) => (filled(x, 'uplinkDataPlacement') === 'cookie' ? 'x_data' : 'X-Data'), shown: (x) => filled(x, 'uplinkDataPlacement') !== 'body' },
+  {
+    key: 'uplinkChunkSize', label: '上行分块大小', side: 'both', kind: 'text',
+    fallback: (x) => ({ cookie: '2048-3072', header: '3000-4000' })[filled(x, 'uplinkDataPlacement')] ?? (filled(x, 'scMaxEachPostBytes') || '1000000'),
+  },
+  // Xray's 1000000 would not fit its own header limit once uploads go in headers or cookies: the panel uses 4000 there, which also fits HTTP/2.
+  { key: 'scMaxEachPostBytes', label: '单次上行最大字节', side: 'both', kind: 'text', fallback: (x) => (headerUplink(x) ? '4000' : '1000000') },
+  { key: 'scMaxBufferedPosts', label: '最多缓存上行包', side: 'node', kind: 'text', fallback: fixed('30') },
+  { key: 'scStreamUpServerSecs', label: 'stream-up 保活（秒）', side: 'node', kind: 'text', fallback: fixed('20-80') },
+  { key: 'serverMaxHeaderBytes', label: '最大请求头字节', side: 'node', kind: 'text', fallback: fixed('8192') },
+  { key: 'noSSEHeader', label: '不发送 SSE 响应头', side: 'node', kind: 'switch', fallback: fixed('关闭') },
+  { key: 'scMinPostsIntervalMs', label: '上行最小间隔（毫秒）', side: 'client', kind: 'text', fallback: fixed('30') },
+  { key: 'noGRPCHeader', label: '不发送 gRPC 请求头', side: 'client', kind: 'switch', fallback: fixed('关闭') },
+  { key: 'headers', label: '自定义请求头', side: 'client', kind: 'headers', fallback: fixed(''), hint: '每行一个，例如 User-Agent: Mozilla/5.0' },
+  { key: 'maxConcurrency', label: '单连接最大并发', side: 'xmux', kind: 'text', fallback: fixed('不限'), hint: '0 表示不限；与最大连接数只能设置一个' },
+  { key: 'maxConnections', label: '最大连接数', side: 'xmux', kind: 'text', fallback: (x) => (Number(filled(x, 'maxConcurrency').split('-').pop()) ? '不限' : '3'), hint: '0 表示不限' },
+  { key: 'cMaxReuseTimes', label: '单连接最多复用次数', side: 'xmux', kind: 'text', fallback: fixed('不限'), hint: '0 表示不限' },
+  { key: 'hMaxRequestTimes', label: '单连接最多请求数', side: 'xmux', kind: 'text', fallback: fixed('600-900'), hint: '0 表示不限' },
+  { key: 'hMaxReusableSecs', label: '单连接最长复用（秒）', side: 'xmux', kind: 'text', fallback: fixed('1800-3000'), hint: '0 表示不限' },
+  { key: 'hKeepAlivePeriod', label: '保活间隔（秒）', side: 'xmux', kind: 'text', fallback: fixed('45'), hint: '-1 关闭保活；HTTP/3 默认 10' },
+];
+
+/** XHTTP form values from the saved settings, blank where Xray's default applies. */
+export function xhttpDraft(saved: TunnelXhttp = {}): XhttpDraft {
+  const out: XhttpDraft = { mode: saved.mode ?? 'auto' };
+  for (const field of XHTTP_FIELDS) {
+    const value = field.side === 'xmux' ? saved.xmux?.[field.key] : saved[field.key];
+    if (field.kind === 'switch') out[field.key] = value === true;
+    else if (field.kind === 'headers') out[field.key] = Object.entries((value ?? {}) as Record<string, string>).map(([k, v]) => `${k}: ${v}`).join('\n');
+    else out[field.key] = value === undefined ? '' : String(value);
+  }
+  return out;
+}
+
+/** "Name: value" lines as headers, or the first line that is not one. */
+export function parseHeaders(lines: string): { headers: Record<string, string>; bad?: string } {
+  const headers: Record<string, string> = {};
+  for (const line of lines.split('\n').map((l) => l.trim()).filter(Boolean)) {
+    const at = line.indexOf(':');
+    if (at <= 0) return { headers, bad: line };
+    headers[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+  }
+  return { headers };
+}
+
+/** The XHTTP settings to save: the mode, and only the fields filled in that have an effect. */
+export function xhttpBody(x: XhttpDraft): TunnelXhttp {
+  const out: TunnelXhttp = { mode: (x.mode || 'auto') as TunnelXhttp['mode'] };
+  const xmux: Record<string, string> = {};
+  for (const field of XHTTP_FIELDS) {
+    if (field.shown && !field.shown(x)) continue;
+    const value = x[field.key];
+    if (field.kind === 'switch') {
+      if (value === true) out[field.key] = true;
+    } else if (field.kind === 'headers') {
+      const { headers } = parseHeaders(String(value ?? ''));
+      if (Object.keys(headers).length) out.headers = headers;
+    } else if (filled(x, field.key)) {
+      if (field.side === 'xmux') xmux[field.key] = filled(x, field.key);
+      else out[field.key] = filled(x, field.key);
+    }
+  }
+  if (Object.keys(xmux).length) out.xmux = xmux;
+  return out;
+}
 export const tunnelLabel = (list: readonly { value: string; label: string }[], value: string) => list.find((item) => item.value === value)?.label ?? value;
 
 export const TUNNEL_STATE: Record<NonNullable<TunnelStatus['state']>, { label: string; tone: Tone }> = {
@@ -281,6 +390,7 @@ export interface TunnelDraft {
   client_tls: boolean;
   sni: string;
   host: string;
+  xhttp: XhttpDraft;
 }
 
 const isIP = (value: string) => isIPv4(value) || (value.includes(':') && /^[0-9a-f:.]+$/i.test(value));
@@ -305,7 +415,7 @@ export function tunnelDraft(node: Pick<Node, 'addr' | 'addresses'>, settings?: T
     return {
       protocol: 'vmess', transport: 'ws', origin: 'http', cert: 'self', cert_pem: '', key_pem: '',
       listen: '', listen_custom: '', port: '', path: '', egress: AUTO,
-      domain: node.addr, client_port: '443', client_tls: true, sni: '', host: '',
+      domain: node.addr, client_port: '443', client_tls: true, sni: '', host: '', xhttp: xhttpDraft(),
     };
   const listed = listenChoices(node).some((option) => option.value === settings.listen);
   return {
@@ -325,6 +435,7 @@ export function tunnelDraft(node: Pick<Node, 'addr' | 'addresses'>, settings?: T
     client_tls: settings.client_tls,
     sni: settings.sni,
     host: settings.host,
+    xhttp: xhttpDraft(settings.xhttp),
   };
 }
 
@@ -344,6 +455,10 @@ export function tunnelErrors(draft: TunnelDraft, keepKey: boolean): Record<strin
   if (draft.origin === 'https' && draft.cert === 'pem') {
     if (!draft.cert_pem.trim()) errors.cert_pem = '请粘贴 PEM 格式的证书内容';
     if (!draft.key_pem.trim() && !keepKey) errors.key_pem = '请粘贴 PEM 格式的私钥内容';
+  }
+  if (draft.transport === 'xhttp') {
+    const { bad } = parseHeaders(String(draft.xhttp.headers ?? ''));
+    if (bad) errors['xhttp.headers'] = `「${bad}」不是「名称: 值」格式`;
   }
   return errors;
 }
@@ -370,6 +485,7 @@ export function tunnelBody(draft: TunnelDraft, original?: TunnelSettings | null)
     sni: draft.sni.trim(),
     host: draft.host.trim(),
   };
+  if (draft.transport === 'xhttp') body.xhttp = xhttpBody(draft.xhttp);
   if (draft.origin === 'https') {
     body.cert = draft.cert;
     if (draft.cert === 'pem') {

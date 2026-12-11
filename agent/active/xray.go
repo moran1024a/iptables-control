@@ -63,7 +63,9 @@ type tunnelSpec struct {
 	Listen    string `json:"listen"`
 	Port      int    `json:"port"`
 	Path      string `json:"path"`
-	TLS       *struct {
+	// XHTTP holds xhttpSettings beyond the path, by Xray's names; the server checks the values.
+	XHTTP map[string]any `json:"xhttp"`
+	TLS   *struct {
 		Self string `json:"self"`
 		Cert string `json:"cert"`
 		Key  string `json:"key"`
@@ -107,6 +109,13 @@ var (
 	invocationR = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
 
+// xhttpKeys are the xhttpSettings a node may get: none that names a host, path or another stream.
+var xhttpKeys = []string{"mode", "xPaddingBytes", "xPaddingObfsMode", "xPaddingKey", "xPaddingHeader",
+	"xPaddingPlacement", "xPaddingMethod", "uplinkHTTPMethod", "sessionIDPlacement", "sessionIDKey",
+	"sessionIDTable", "sessionIDLength", "seqPlacement", "seqKey", "uplinkDataPlacement", "uplinkDataKey",
+	"uplinkChunkSize", "scMaxEachPostBytes", "scMaxBufferedPosts", "scStreamUpServerSecs", "noSSEHeader",
+	"serverMaxHeaderBytes"}
+
 func specDigest(spec string) string {
 	sum := sha256.Sum256([]byte(spec))
 	return hex.EncodeToString(sum[:])[:12]
@@ -130,9 +139,16 @@ func parseTunnel(text string) (*tunnelSpec, error) {
 	case s.Port < 1 || s.Port > 65535:
 		return nil, errors.New("无效的隧道端口")
 	case s.Transport == "grpc" && !serviceRE.MatchString(s.Path),
-		(s.Transport == "ws" || s.Transport == "httpupgrade") && !wsPathRE.MatchString(s.Path),
-		!slices.Contains([]string{"ws", "httpupgrade", "grpc"}, s.Transport):
+		s.Transport != "grpc" && !wsPathRE.MatchString(s.Path),
+		!slices.Contains([]string{"ws", "httpupgrade", "grpc", "xhttp"}, s.Transport),
+		s.Transport == "xhttp" && s.Protocol != "vless",
+		(s.Transport == "xhttp") != (s.XHTTP != nil):
 		return nil, errors.New("无效的隧道传输设置")
+	}
+	for k := range s.XHTTP {
+		if !slices.Contains(xhttpKeys, k) {
+			return nil, errors.New("无效的 XHTTP 参数 " + k)
+		}
 	}
 	if s.Listen != "" {
 		ip := net.ParseIP(s.Listen)
@@ -250,6 +266,12 @@ func stream(s *tunnelSpec, cert, key string) M {
 	switch s.Transport {
 	case "grpc":
 		out["grpcSettings"] = M{"serviceName": s.Path}
+	case "xhttp":
+		settings := M{"path": s.Path}
+		for k, v := range s.XHTTP {
+			settings[k] = v
+		}
+		out["xhttpSettings"] = settings
 	default:
 		out[s.Transport+"Settings"] = M{"path": s.Path}
 	}

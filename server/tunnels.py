@@ -1,7 +1,7 @@
 """Xray tunnel entries on active nodes, for CDN origin pull. Administrators only.
 
 A node has at most one tunnel: one inbound (VMess, VLESS or Trojan over WS, HTTPUpgrade or
-gRPC) that a CDN pulls from. A configuration whose entry uses the tunnel is one Xray user,
+gRPC, or VLESS over XHTTP) that a CDN pulls from. A configuration whose entry uses the tunnel is one Xray user,
 whose outbound speaks the target's protocol to the next hop. Its rule holds no port.
 """
 
@@ -27,10 +27,56 @@ import settings
 import validation
 
 PROTOCOLS = ("vmess", "vless", "trojan")
-TRANSPORTS = ("ws", "httpupgrade", "grpc")
+TRANSPORTS = ("ws", "httpupgrade", "grpc", "xhttp")
 CAPABILITY = "xray_tunnel"
+XHTTP_CAPABILITY = "xray_xhttp"
 FIELDS = ("protocol", "transport", "listen", "port", "path", "origin", "cert", "cert_pem", "key_pem",
-          "egress", "domain", "client_port", "client_tls", "sni", "host")
+          "egress", "domain", "client_port", "client_tls", "sni", "host", "xhttp")
+XHTTP_MODES = ("auto", "packet-up", "stream-up", "stream-one")
+PLACEMENTS = ("path", "cookie", "header", "query")
+# The xhttpSettings a tunnel may set, by Xray's names: the kind of value, and who reads it.
+# "both" goes to the node and into the link's extra, "node" to the node only, "client" into the link only.
+XHTTP_FIELDS = {
+    "xPaddingBytes": ("range", "both"),
+    "xPaddingObfsMode": ("bool", "both"),
+    "xPaddingKey": ("name", "both"),
+    "xPaddingHeader": ("name", "both"),
+    "xPaddingPlacement": (("queryInHeader", "header", "cookie", "query"), "both"),
+    "xPaddingMethod": (("repeat-x", "tokenish"), "both"),
+    "uplinkHTTPMethod": (("POST", "PUT", "PATCH", "GET"), "both"),
+    "sessionIDPlacement": (PLACEMENTS, "both"),
+    "sessionIDKey": ("name", "both"),
+    "sessionIDTable": ("table", "both"),
+    "sessionIDLength": ("range", "both"),
+    "seqPlacement": (PLACEMENTS, "both"),
+    "seqKey": ("name", "both"),
+    "uplinkDataPlacement": (("auto", "body", "cookie", "header"), "both"),
+    "uplinkDataKey": ("name", "both"),
+    "uplinkChunkSize": ("range", "both"),
+    "scMaxEachPostBytes": ("range", "both"),
+    "scMaxBufferedPosts": ("int", "node"),
+    "scStreamUpServerSecs": ("range", "node"),
+    "noSSEHeader": ("bool", "node"),
+    "serverMaxHeaderBytes": ("int", "node"),
+    "scMinPostsIntervalMs": ("range", "client"),
+    "noGRPCHeader": ("bool", "client"),
+    "headers": ("headers", "client"),
+}
+XMUX_FIELDS = ("maxConcurrency", "maxConnections", "cMaxReuseTimes", "hMaxRequestTimes", "hMaxReusableSecs",
+               "hKeepAlivePeriod")
+# Xray uses these only while xmux is empty, so a partly set xmux carries them itself.
+XMUX_DEFAULTS = {"maxConnections": 3, "hMaxRequestTimes": "600-900", "hMaxReusableSecs": "1800-3000"}
+# Xray's named session ID tables and their sizes.
+SESSION_TABLES = {"ALPHABET": 26, "Alphabet": 52, "BASE36": 36, "Base62": 62, "HEX": 16, "alphabet": 26,
+                  "base36": 36, "hex": 16, "number": 10}
+SESSION_LENGTH = 16  # When a table is set without a length; Xray has no default for it.
+# Xray sends a whole upload batch in headers or cookies there, so its 1 MB default batch would
+# never fit its own 8 KiB header limit (tighter still over HTTP/2): batches default to a size that does.
+HEADER_POST_BYTES = 4000
+INT32 = 2**31 - 1
+SESSION_LENGTH_MAX = 64  # Xray sums table**k over the range when it loads: a wide range never loads.
+HEADER_LIMIT = 8192  # Xray's serverMaxHeaderBytes
+HEADER_SLACK = 1024  # the request line and the other headers
 MAX_PEM = 16384
 # Xray's Shadowsocks ciphers: no aes-192-gcm.
 SS_METHODS = {"aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
@@ -51,10 +97,10 @@ def port(c, nid):
     return json.loads(r[0])["port"] if r else None
 
 
-def supported(node):
+def supported(node, capability=CAPABILITY):
     import agent_v3
 
-    return CAPABILITY in (agent_v3.node_capabilities(node) or ())
+    return capability in (agent_v3.node_capabilities(node) or ())
 
 
 def pem(value, kind, field):
@@ -97,6 +143,159 @@ def listen_address(value):
     return str(ip)
 
 
+def xhttp_range(value, field, least=1, most=INT32):
+    """A count or a range, as Xray reads it: 100, "100" or "100-1000"."""
+    m = re.fullmatch(r"(\d{1,10})(?:-(\d{1,10}))?", str(value).strip()) if type(value) in (int, str) else None
+    low, high = sorted((int(m[1]), int(m[2] or m[1]))) if m else (-1, -1)
+    if not least <= low <= high <= most:
+        hint = "0 表示不限" if least == 0 else f"最大 {most}" if most < INT32 else "例如 100-1000"
+        raise errors.UserError(f"请填写{'正' if least else ''}整数或范围，{hint}", field)
+    return low if low == high else f"{low}-{high}"
+
+
+def upper(value, default):
+    """The top of a stored count or range."""
+    return int(str(value).split("-")[-1]) if value not in (None, "") else default
+
+
+def xhttp_value(kind, value, field):
+    if kind == "range":
+        return xhttp_range(value, field)
+    if kind == "int":
+        if type(value) not in (int, str) or not re.fullmatch(r"\d{1,10}", str(value).strip()) \
+                or not 1 <= int(value) <= INT32:
+            raise errors.UserError("请填写正整数", field)
+        return int(value)
+    if kind == "bool":
+        if value is not True:
+            raise errors.UserError("开关无效", field)
+        return True
+    if isinstance(kind, tuple):
+        if value not in kind:
+            raise errors.UserError("只能是 " + "、".join(kind), field)
+        return value
+    if kind == "name":
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value.strip()):
+            raise errors.UserError("只能包含字母、数字、下划线和连字符", field)
+        return value.strip()
+    if kind == "table":
+        if not isinstance(value, str) or not (value.strip() in SESSION_TABLES
+                                              or re.fullmatch(r"[A-Za-z0-9_.~-]{2,64}", value.strip())):
+            raise errors.UserError("填写预设名（如 hex、Base62）或 2 个以上的字母、数字和 _ . ~ -", field)
+        return value.strip()
+    # headers: one value per name; Host is the tunnel's own setting.
+    if not isinstance(value, dict) or len(value) > 16:
+        raise errors.UserError("请求头无效，最多 16 个", field)
+    for name, text in value.items():
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", name) or name.lower() == "host":
+            raise errors.UserError(f"请求头名称 {name} 无效；Host 请在上方设置", field)
+        if not isinstance(text, str) or not text.strip() or len(text) > 1024 or not text.isprintable():
+            raise errors.UserError(f"请求头 {name} 的值无效", field)
+    return {name: text.strip() for name, text in value.items()}
+
+
+def xhttp_check(raw):
+    """XHTTP settings as stored: the client mode and the parameters set away from Xray's defaults."""
+    if not isinstance(raw, dict):
+        raise errors.UserError("XHTTP 设置无效", "xhttp")
+    unknown = sorted(set(raw) - set(XHTTP_FIELDS) - {"mode", "xmux"})
+    if unknown:
+        raise errors.UserError("不支持的 XHTTP 参数：" + "、".join(unknown), "xhttp")
+    mode = raw.get("mode") or "auto"
+    if mode not in XHTTP_MODES:
+        raise errors.UserError("XHTTP 模式只能是 " + "、".join(XHTTP_MODES), "xhttp.mode")
+    out = dict(mode=mode)
+    for key, (kind, _) in XHTTP_FIELDS.items():
+        if raw.get(key) not in (None, "", False):  # blank, or a switch left off: Xray's default
+            out[key] = (xhttp_range(raw[key], "xhttp." + key, most=SESSION_LENGTH_MAX) if key == "sessionIDLength"
+                        else xhttp_value(kind, raw[key], "xhttp." + key))
+    xmux = raw.get("xmux") or {}
+    if not isinstance(xmux, dict) or set(xmux) - set(XMUX_FIELDS):
+        raise errors.UserError("连接复用设置无效", "xhttp")
+    mux = {}
+    for key in XMUX_FIELDS:
+        value = xmux.get(key)
+        if value in (None, ""):
+            continue
+        if key != "hKeepAlivePeriod":
+            mux[key] = xhttp_range(value, "xhttp." + key, least=0)  # 0: no limit
+        elif type(value) in (int, str) and re.fullmatch(r"-1|\d{1,5}", str(value).strip()) and int(value):
+            mux[key] = int(value)
+        else:
+            raise errors.UserError("请填写秒数，-1 表示关闭保活", "xhttp." + key)
+    if upper(mux.get("maxConcurrency"), 0) and upper(mux.get("maxConnections"), 0):
+        raise errors.UserError("最大并发和最大连接数只能设置一个", "xhttp.maxConnections")
+    if mux:
+        out["xmux"] = mux
+    # Settings that take effect only with another one are dropped without it, as the form hides them.
+    if not out.get("xPaddingObfsMode"):
+        for key in ("xPaddingKey", "xPaddingHeader", "xPaddingPlacement", "xPaddingMethod"):
+            out.pop(key, None)
+    for placement, key in (("sessionIDPlacement", "sessionIDKey"), ("seqPlacement", "seqKey")):
+        if out.get(placement, "path") == "path":
+            out.pop(key, None)
+    if out.get("uplinkDataPlacement") == "body":
+        out.pop("uplinkDataKey", None)
+    if "sessionIDTable" in out:
+        table = out["sessionIDTable"]
+        if table not in SESSION_TABLES and len(set(table)) != len(table):
+            raise errors.UserError("自定义字符集不能有重复的字符", "xhttp.sessionIDTable")
+        size = SESSION_TABLES.get(table, len(table))
+        bounds = str(out.get("sessionIDLength", SESSION_LENGTH)).split("-")
+        low, high = int(bounds[0]), int(bounds[-1])
+        if sum(size ** k for k in range(low, high + 1)) < 2**31:
+            raise errors.UserError("会话 ID 的字符集或长度太小，组合数需要至少 2^31", "xhttp.sessionIDLength")
+    else:
+        out.pop("sessionIDLength", None)
+    # Xray refuses these outside packet-up.
+    if out.get("uplinkHTTPMethod") == "GET" and mode != "packet-up":
+        raise errors.UserError("上行请求方法 GET 只能用于 packet-up 模式", "xhttp.uplinkHTTPMethod")
+    if out.get("uplinkDataPlacement") in ("cookie", "header") and mode != "packet-up":
+        raise errors.UserError("上行数据放在 Cookie 或请求头时只能用 packet-up 模式", "xhttp.uplinkDataPlacement")
+    # Padding, and uploads placed in headers or cookies (base64), must fit the node's header limit,
+    # or requests fail without a word.
+    limit = out.get("serverMaxHeaderBytes", HEADER_LIMIT)
+    headers = out.get("uplinkDataPlacement") in ("cookie", "header")
+    batch = upper(out.get("scMaxEachPostBytes"), HEADER_POST_BYTES) if headers else 0
+    if -(-batch * 4 // 3) + upper(out.get("xPaddingBytes"), 1000) + HEADER_SLACK > limit:
+        if headers and "scMaxEachPostBytes" in out:
+            field = "scMaxEachPostBytes"
+        elif "xPaddingBytes" in out:
+            field = "xPaddingBytes"
+        else:
+            field = "serverMaxHeaderBytes"
+        raise errors.UserError(f"请求头会超过节点的最大请求头字节（{limit}）："
+                               + ("请调小单次上行最大字节或填充长度，" if headers else "请调小填充长度，")
+                               + "或调大最大请求头字节", "xhttp." + field)
+    return out
+
+
+def xhttp_parts(x):
+    """The node's xhttpSettings and the link's extra, from the stored XHTTP settings."""
+    x = dict(x)
+    if "sessionIDTable" in x:
+        x.setdefault("sessionIDLength", SESSION_LENGTH)
+    if x.get("uplinkDataPlacement") in ("cookie", "header"):
+        x.setdefault("scMaxEachPostBytes", HEADER_POST_BYTES)
+    node, extra = {}, {}
+    for key, value in x.items():
+        if key in XHTTP_FIELDS:
+            side = XHTTP_FIELDS[key][1]
+            if side != "client":
+                node[key] = value
+            if side != "node":
+                extra[key] = value
+    if x.get("xmux"):
+        mux = dict(XMUX_DEFAULTS, **x["xmux"])
+        if upper(x["xmux"].get("maxConcurrency"), 0) and "maxConnections" not in x["xmux"]:
+            del mux["maxConnections"]
+        extra["xmux"] = mux
+    # The node accepts every mode, except where a setting holds only in packet-up.
+    if x.get("uplinkHTTPMethod") == "GET" or x.get("uplinkDataPlacement") in ("cookie", "header"):
+        node["mode"] = "packet-up"
+    return node, extra
+
+
 def check(c, node, body, old=None):
     """Validate a tunnel's settings; blank optional fields are generated."""
     if not isinstance(body, dict):
@@ -110,7 +309,10 @@ def check(c, node, body, old=None):
     if protocol not in PROTOCOLS:
         raise errors.UserError("协议只支持 VMess、VLESS 和 Trojan", "protocol")
     if transport not in TRANSPORTS:
-        raise errors.UserError("传输方式只支持 WS、HTTPUpgrade 和 gRPC", "transport")
+        raise errors.UserError("传输方式只支持 WS、HTTPUpgrade、gRPC 和 XHTTP", "transport")
+    if transport == "xhttp" and protocol != "vless":
+        raise errors.UserError("XHTTP 只支持 VLESS 协议", "transport")
+    xhttp = xhttp_check(value("xhttp") or {}) if transport == "xhttp" else {}
     path = value("path", "")
     if not isinstance(path, str):
         raise errors.UserError("路径无效", "path")
@@ -191,7 +393,7 @@ def check(c, node, body, old=None):
         names[key] = text
     return dict(protocol=protocol, transport=transport, listen=listen, port=wanted, path=path, origin=origin,
                 cert=cert, cert_pem=cert_pem, key_pem=key_pem, egress=egress, domain=domain,
-                client_port=client_port, client_tls=client_tls, **names)
+                client_port=client_port, client_tls=client_tls, xhttp=xhttp, **names)
 
 
 def warnings(s):
@@ -236,6 +438,8 @@ def save(c, node, body):
     if not old and not supported(node):
         raise errors.UserError("请先把节点 Agent 更新到支持隧道转发的版本")
     values = check(c, node, body, old["settings"] if old else None)
+    if values["transport"] == "xhttp" and not supported(node, XHTTP_CAPABILITY):
+        raise errors.UserError("请先把节点 Agent 更新到支持 XHTTP 的版本", "transport")
     if values["egress"] != node_addresses.AUTO:
         # The agent gets the stored address: keep the device the check resolved.
         listing = node_addresses.listing(c, node)
@@ -271,14 +475,16 @@ def disable(c, node):
 
 def view(c, node):
     r = row(c, node["id"])
+    xhttp = supported(node, XHTTP_CAPABILITY)
     if not r:
-        return dict(enabled=False, supported=supported(node))
+        return dict(enabled=False, supported=supported(node), xhttp=xhttp)
     s = dict(r["settings"])
     s["key_pem"] = ""
     s["has_key"] = bool(r["settings"]["key_pem"])
+    s.setdefault("xhttp", {})
     status = r["status"]
     current = status.get("spec") == digest(agent_spec(r["settings"], node_addresses.listing(c, node)))
-    return dict(enabled=True, supported=supported(node), settings=s, warnings=warnings(s),
+    return dict(enabled=True, supported=supported(node), xhttp=xhttp, settings=s, warnings=warnings(s),
                 users=users(c, node["id"]),
                 status=dict(status, current=current, at=r["status_at"]),
                 xray=settings.COMPONENTS["xray"]["version"])
@@ -324,11 +530,14 @@ def agent_spec(s, addresses):
         tls = (dict(cert=s["cert_pem"], key=s["key_pem"]) if s["cert"] == "pem"
                else dict(self=s["sni"] or s["domain"]))
     xray = settings.COMPONENTS["xray"]
-    return canonical(dict(
+    spec = dict(
         xray=dict(version=xray["version"], assets=xray["assets"]),
         protocol=s["protocol"], transport=s["transport"], listen=s["listen"], port=s["port"], path=s["path"],
         tls=tls, egress=egress_profile(s, addresses),
-    ))
+    )
+    if s["transport"] == "xhttp":  # Only then, so other tunnels keep their spec and digest.
+        spec["xhttp"] = xhttp_parts(s.get("xhttp") or {})[0]
+    return canonical(spec)
 
 
 def digest(spec):
@@ -462,6 +671,12 @@ def connection(c, node_id, configuration_id, name):
             q["serviceName"] = s["path"]
         else:
             q.update(host=host_header, path=s["path"])
+        if s["transport"] == "xhttp":
+            x = s.get("xhttp") or {}
+            q["mode"] = x.get("mode", "auto")
+            extra = xhttp_parts(x)[1]
+            if extra:
+                q["extra"] = canonical(extra)
         q["security"] = "tls" if s["client_tls"] else "none"
         if s["client_tls"]:
             q["sni"] = sni

@@ -54,9 +54,9 @@ class TunnelTests(Fixture, unittest.TestCase):
         self.ready(self.a, self.b)
         self.capable(self.a)
 
-    def capable(self, nid):
+    def capable(self, nid, capability=tunnels.CAPABILITY):
         with self.db:
-            caps = json.loads(database.get_node(self.db, nid)["capabilities"]) + [tunnels.CAPABILITY]
+            caps = json.loads(database.get_node(self.db, nid)["capabilities"]) + [capability]
             self.db.execute("UPDATE nodes SET capabilities=? WHERE id=?", (json.dumps(caps), nid))
 
     def enable(self, nid=None, **body):
@@ -134,6 +134,101 @@ class TunnelTests(Fixture, unittest.TestCase):
             graph = self.graph([self.a], self.target())
             graph["ports"] = {f"v{self.a}/t{graph['vertices'][-1]['target_id']}": 10050}
             self.save(graph)
+
+    def test_xhttp_needs_vless_and_an_agent_that_has_it(self):
+        with self.assertRaisesRegex(errors.UserError, "XHTTP 只支持 VLESS"):
+            self.enable(transport="xhttp")
+        with self.assertRaisesRegex(errors.UserError, "支持 XHTTP 的版本"):
+            self.enable(protocol="vless", transport="xhttp")
+        self.capable(self.a, tunnels.XHTTP_CAPABILITY)
+        view = self.enable(protocol="vless", transport="xhttp", domain="cdn.example.com")
+        self.assertTrue(view["xhttp"])
+        s = view["settings"]
+        self.assertEqual(s["xhttp"], dict(mode="auto"))
+        self.assertRegex(s["path"], r"^/[0-9a-f]{12}$")
+        # Defaults only: the node gets an empty xhttpSettings, the link the mode and no extra.
+        spec = json.loads(tunnels.node_spec(self.db, database.get_node(self.db, self.a)))
+        self.assertEqual((spec["transport"], spec["xhttp"]), ("xhttp", {}))
+        uri = tunnels.connection(self.db, self.a, 1, "x")["uri"]
+        self.assertIn("type=xhttp", uri)
+        self.assertIn("mode=auto", uri)
+        self.assertNotIn("extra=", uri)
+        # Other transports keep their spec as before: no xhttp key, so no new digest.
+        self.enable(transport="ws")
+        self.assertNotIn("xhttp", json.loads(tunnels.node_spec(self.db, database.get_node(self.db, self.a))))
+
+    def test_xhttp_settings_go_to_the_node_and_the_link(self):
+        self.capable(self.a, tunnels.XHTTP_CAPABILITY)
+        xhttp = dict(mode="stream-one", xPaddingBytes="800-200", xPaddingKey="hidden", scMaxBufferedPosts="50",
+                     scStreamUpServerSecs=30, scMinPostsIntervalMs="10-50", noGRPCHeader=True, noSSEHeader=False,
+                     sessionIDTable="hex", sessionIDPlacement="header", seqKey="unused",
+                     headers={"User-Agent": " Mozilla/5.0 "}, xmux=dict(maxConcurrency="16-32", hKeepAlivePeriod=-1))
+        s = self.enable(protocol="vless", transport="xhttp", domain="cdn.example.com", xhttp=xhttp)["settings"]
+        # Ranges are ordered; switches left off and settings without effect are not kept.
+        self.assertEqual(s["xhttp"], dict(
+            mode="stream-one", xPaddingBytes="200-800", scMaxBufferedPosts=50, scStreamUpServerSecs=30,
+            scMinPostsIntervalMs="10-50", noGRPCHeader=True, sessionIDTable="hex",
+            sessionIDPlacement="header", headers={"User-Agent": "Mozilla/5.0"},
+            xmux=dict(maxConcurrency="16-32", hKeepAlivePeriod=-1)))
+        spec = json.loads(tunnels.node_spec(self.db, database.get_node(self.db, self.a)))
+        self.assertEqual(spec["xhttp"], dict(xPaddingBytes="200-800", scMaxBufferedPosts=50, scStreamUpServerSecs=30,
+                                             sessionIDTable="hex", sessionIDLength=16, sessionIDPlacement="header"))
+        node = proxy_formats.parse(tunnels.connection(self.db, self.a, 1, "x")["uri"])
+        q = dict(node["params"]["share_query"])
+        self.assertEqual((q["type"], q["mode"], q["path"], q["host"]), ("xhttp", "stream-one", s["path"], "cdn.example.com"))
+        # The partly set xmux carries Xray's other defaults; maxConcurrency replaces maxConnections.
+        self.assertEqual(json.loads(q["extra"]), dict(
+            xPaddingBytes="200-800", scMinPostsIntervalMs="10-50", noGRPCHeader=True, sessionIDTable="hex",
+            sessionIDLength=16, sessionIDPlacement="header", headers={"User-Agent": "Mozilla/5.0"},
+            xmux=dict(maxConcurrency="16-32", hKeepAlivePeriod=-1, hMaxRequestTimes="600-900",
+                      hMaxReusableSecs="1800-3000")))
+        clash = proxy_formats.mihomo(node, "x")
+        self.assertEqual((clash["network"], clash["xhttp-opts"]["mode"], clash["xhttp-opts"]["x-padding-bytes"]),
+                         ("xhttp", "stream-one", "200-800"))
+        self.assertEqual(clash["xhttp-opts"]["reuse-settings"]["max-concurrency"], "16-32")
+        # A packet-up only setting makes the node packet-up too. Uploads in headers get batches that fit
+        # Xray's header limit, unless set.
+        xhttp = dict(mode="packet-up", uplinkHTTPMethod="GET", uplinkDataPlacement="header")
+        self.enable(xhttp=xhttp)
+        spec = json.loads(tunnels.node_spec(self.db, database.get_node(self.db, self.a)))
+        self.assertEqual(spec["xhttp"], dict(xhttp, scMaxEachPostBytes=4000))
+        self.enable(xhttp=dict(xhttp, scMaxEachPostBytes="100000", serverMaxHeaderBytes=262144))
+        spec = json.loads(tunnels.node_spec(self.db, database.get_node(self.db, self.a)))
+        self.assertEqual(spec["xhttp"]["scMaxEachPostBytes"], 100000)
+        # 0 is "no limit" in xmux; maxConnections 0 lets maxConcurrency stand alone.
+        self.enable(xhttp=dict(xmux=dict(maxConnections=0, maxConcurrency=8, hMaxRequestTimes="0")))
+        extra = json.loads(dict(proxy_formats.parse(tunnels.connection(self.db, self.a, 1, "x")["uri"])
+                                ["params"]["share_query"])["extra"])
+        self.assertEqual(extra["xmux"], dict(maxConnections=0, maxConcurrency=8, hMaxRequestTimes=0,
+                                             hMaxReusableSecs="1800-3000"))
+
+    def test_xhttp_settings_are_checked_as_xray_would(self):
+        self.capable(self.a, tunnels.XHTTP_CAPABILITY)
+        cases = [
+            (dict(mode="fast"), "xhttp.mode"),
+            (dict(xPaddingBytes="0-100"), "xhttp.xPaddingBytes"),
+            (dict(scMaxBufferedPosts="1-2"), "xhttp.scMaxBufferedPosts"),
+            (dict(uplinkHTTPMethod="GET"), "xhttp.uplinkHTTPMethod"),
+            (dict(uplinkDataPlacement="cookie", mode="stream-up"), "xhttp.uplinkDataPlacement"),
+            (dict(xmux=dict(maxConcurrency=8, maxConnections=2)), "xhttp.maxConnections"),
+            (dict(xmux=dict(hKeepAlivePeriod="-5")), "xhttp.hKeepAlivePeriod"),
+            (dict(sessionIDTable="ab", sessionIDLength=8), "xhttp.sessionIDLength"),
+            (dict(sessionIDTable="a b"), "xhttp.sessionIDTable"),
+            # Xray sums table**k over the range when it loads: a wide one never loads.
+            (dict(sessionIDTable="hex", sessionIDLength="1-200000"), "xhttp.sessionIDLength"),
+            (dict(sessionIDTable="aaaaaaaaaaaaaaaa"), "xhttp.sessionIDTable"),
+            # Uploads in headers and padding must fit the node's header limit.
+            (dict(mode="packet-up", uplinkDataPlacement="header", scMaxEachPostBytes=6000), "xhttp.scMaxEachPostBytes"),
+            (dict(xPaddingBytes="100-9000"), "xhttp.xPaddingBytes"),
+            (dict(serverMaxHeaderBytes=1500), "xhttp.serverMaxHeaderBytes"),
+            (dict(headers={"Host": "x"}), "xhttp.headers"),
+            (dict(xPaddingObfsMode=True, xPaddingHeader="X Pad"), "xhttp.xPaddingHeader"),
+            (dict(downloadSettings={}), "xhttp"),
+        ]
+        for xhttp, field in cases:
+            with self.subTest(xhttp=xhttp), self.assertRaises(errors.UserError) as caught:
+                self.enable(protocol="vless", transport="xhttp", xhttp=xhttp)
+            self.assertEqual(caught.exception.field, field)
 
     def test_pasted_key_is_write_only_and_must_match(self):
         with self.assertRaisesRegex(errors.UserError, "不匹配"):

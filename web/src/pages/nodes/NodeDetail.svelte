@@ -62,7 +62,7 @@
 
   // Local UI state: showing the key never talks to the server.
   let revealed = $state(false);
-  let busy = $state<'' | 'edit' | 'rekey' | 'delete'>('');
+  let busy = $state<'' | 'edit' | 'rekey' | 'delete' | 'sync'>('');
 
   const ready = $derived(node ? installed(node) : false);
   const extra = $derived(node?.addresses.filter((address) => !address.primary) ?? []);
@@ -110,6 +110,21 @@
       newKey = (await post<{ key: string }>(`nodes/${id}/rekey`)).key;
       keyOpen = true;
       void poll.refresh();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      busy = '';
+    }
+  }
+
+  // ---- sync now: wake a passive node to confirm the current configuration ----
+  async function syncNow() {
+    if (busy) return;
+    busy = 'sync';
+    try {
+      await post(`nodes/${id}/sync`);
+      toast.ok('已发送远程唤醒，等待节点确认');
+      await poll.refresh();
     } catch (err) {
       toast.error(errorMessage(err));
     } finally {
@@ -297,7 +312,7 @@
 
     <div class="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <div class="flex min-w-0 flex-col gap-4">
-        <NodeStatusCard {detail} {now} busy={!!busy} onforce={forceRemove} />
+        <NodeStatusCard {detail} {now} busy={!!busy} onforce={forceRemove} onsync={syncNow} />
         {#if ready}{@render rulesCard()}{:else}{@render addressCard()}{/if}
       </div>
       <div class="flex min-w-0 flex-col gap-4">

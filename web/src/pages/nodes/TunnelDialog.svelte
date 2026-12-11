@@ -11,23 +11,45 @@
   import Select from '$ui/Select.svelte';
   import Switch from '$ui/Switch.svelte';
   import Textarea from '$ui/Textarea.svelte';
-  import { LISTEN_CUSTOM, listenChoices, TUNNEL_PROTOCOLS, TUNNEL_TRANSPORTS, tunnelBody, tunnelDraft, tunnelErrors, type TunnelDraft } from './node-logic';
+  import {
+    LISTEN_CUSTOM,
+    listenChoices,
+    TUNNEL_PROTOCOLS,
+    TUNNEL_TRANSPORTS,
+    tunnelBody,
+    tunnelDraft,
+    tunnelErrors,
+    XHTTP_FIELDS,
+    XHTTP_MODES,
+    type TunnelDraft,
+    type XhttpField,
+  } from './node-logic';
 
   type Props = {
     open?: boolean;
     node: NodeDetail['node'];
     /** The saved settings when editing; null enables a new tunnel. */
     settings: TunnelSettings | null;
+    /** The node's agent can run XHTTP. */
+    xhttp: boolean;
     onsaved: (tunnel: NodeTunnel) => void;
   };
-  let { open = $bindable(false), node, settings, onsaved }: Props = $props();
+  let { open = $bindable(false), node, settings, xhttp, onsaved }: Props = $props();
 
   const ADVANCED = ['listen', 'port', 'path', 'egress', 'sni', 'host'];
-  const form = new FormState(['protocol', 'transport', 'origin', 'cert', 'cert_pem', 'key_pem', 'domain', 'client_port', 'client_tls', ...ADVANCED]);
+  const XHTTP_ERRORS = ['xhttp', ...XHTTP_FIELDS.map((f) => 'xhttp.' + f.key)];
+  const form = new FormState(['protocol', 'transport', 'origin', 'cert', 'cert_pem', 'key_pem', 'domain', 'client_port', 'client_tls', 'xhttp.mode', ...ADVANCED, ...XHTTP_ERRORS]);
+  const XHTTP_GROUPS = [
+    { side: 'both', title: '两端共用', note: '写入节点和导入链接，两端保持一致。' },
+    { side: 'node', title: '仅节点', note: '只写入节点的 Xray 配置。' },
+    { side: 'client', title: '仅客户端', note: '写入导入链接和订阅。' },
+    { side: 'xmux', title: '连接复用（xmux）', note: '客户端的连接复用，写入导入链接和订阅。' },
+  ] as const;
 
   let v = $state<TunnelDraft>(tunnelDraft({ addr: '', addresses: [] }));
   let initial = $state('');
   let advancedOpen = $state(false);
+  let xhttpOpen = $state(false);
 
   // Start from the saved settings each time the dialog opens; a background refresh must not reset typed input.
   $effect(() => {
@@ -36,12 +58,23 @@
       v = tunnelDraft(node, settings);
       initial = snapshot(v);
       advancedOpen = false;
+      xhttpOpen = false;
       form.clear();
     });
   });
 
   const keepKey = $derived(!!settings && settings.cert === 'pem' && settings.has_key);
   const grpc = $derived(v.transport === 'grpc');
+  const xhttpOn = $derived(v.transport === 'xhttp');
+  // XHTTP is VLESS only, and needs an agent that has it unless the tunnel already uses it.
+  const transportOptions = $derived(
+    TUNNEL_TRANSPORTS.filter((t) => t.value !== 'xhttp' || v.protocol === 'vless').map((t) =>
+      t.value === 'xhttp' && !xhttp && settings?.transport !== 'xhttp' ? { ...t, label: 'XHTTP（需更新节点 Agent）', disabled: true } : t,
+    ),
+  );
+  $effect(() => {
+    if (v.protocol !== 'vless' && v.transport === 'xhttp') v.transport = 'ws';
+  });
   const domain = $derived(v.domain.trim() || node.addr);
   const listenOptions = $derived(listenChoices(node));
   const egressOptions = $derived([
@@ -52,6 +85,7 @@
 
   async function reveal() {
     if (ADVANCED.some((field) => form.errors[field])) advancedOpen = true;
+    if (XHTTP_ERRORS.some((field) => form.errors[field])) xhttpOpen = true;
     await tick();
     const first = document.querySelector<HTMLElement>('[data-tunnel-form] [aria-invalid="true"], [data-tunnel-form] [role="alert"]');
     first?.scrollIntoView({ block: 'center' });
@@ -80,6 +114,31 @@
   }
 </script>
 
+{#snippet xhttpField(f: XhttpField)}
+  <Field label={f.label} error={form.errors['xhttp.' + f.key]} hint={[f.key, f.hint].filter(Boolean).join(' · ')} class={f.kind === 'headers' ? 'sm:col-span-2' : ''}>
+    {#snippet children({ id, invalid })}
+      {#if f.kind === 'switch'}
+        <div class="flex h-8 items-center gap-2 text-sm">
+          <Switch {id} bind:checked={() => v.xhttp[f.key] === true, (on) => (v.xhttp[f.key] = on)} />
+          <span class="text-fg-muted">{v.xhttp[f.key] === true ? '开启' : '关闭（默认）'}</span>
+        </div>
+      {:else if f.kind === 'select'}
+        <Select
+          {id}
+          {invalid}
+          bind:value={() => String(v.xhttp[f.key] ?? ''), (value) => (v.xhttp[f.key] = value)}
+          options={[{ value: '', label: `默认（${f.fallback(v.xhttp)}）` }, ...(f.options ?? []).map((o) => ({ value: o, label: o }))]}
+          class="w-full"
+        />
+      {:else if f.kind === 'headers'}
+        <Textarea {id} {invalid} mono rows={3} spellcheck={false} placeholder="User-Agent: Mozilla/5.0" bind:value={() => String(v.xhttp[f.key] ?? ''), (value) => (v.xhttp[f.key] = value)} />
+      {:else}
+        <Input {id} {invalid} mono autocomplete="off" spellcheck={false} placeholder={f.fallback(v.xhttp)} bind:value={() => String(v.xhttp[f.key] ?? ''), (value) => (v.xhttp[f.key] = value)} />
+      {/if}
+    {/snippet}
+  </Field>
+{/snippet}
+
 <FormDialog bind:open title={settings ? '编辑隧道转发' : '启用隧道转发'} size="lg" {form} dirty={snapshot(v) !== initial} submitLabel={settings ? '保存' : '启用'} onsubmit={submit}>
   <div class="flex flex-col gap-5" data-tunnel-form>
     <div class="grid gap-x-4 gap-y-3 sm:grid-cols-2">
@@ -90,9 +149,22 @@
       </Field>
       <Field label="传输方式" error={form.errors.transport}>
         {#snippet children({ id, invalid })}
-          <Select {id} {invalid} bind:value={v.transport} options={[...TUNNEL_TRANSPORTS]} class="w-full" />
+          <Select {id} {invalid} bind:value={v.transport} options={transportOptions} class="w-full" />
         {/snippet}
       </Field>
+      {#if xhttpOn}
+        <Field label="XHTTP 模式" error={form.errors['xhttp.mode']} hint="写入导入链接；节点接收所有模式。">
+          {#snippet children({ id, invalid })}
+            <Select
+              {id}
+              {invalid}
+              bind:value={() => String(v.xhttp.mode || 'auto'), (mode) => (v.xhttp.mode = mode)}
+              options={XHTTP_MODES.map((mode) => ({ value: mode, label: mode === 'auto' ? 'auto（默认）' : mode }))}
+              class="w-full"
+            />
+          {/snippet}
+        </Field>
+      {/if}
       <Field label="CDN 回源" error={form.errors.origin} hint={v.origin === 'http' ? 'CDN 用 HTTP 连接节点，这一段不加密。' : 'CDN 用 HTTPS 连接节点，节点需要证书。'}>
         {#snippet children({ id, invalid })}
           <Select
@@ -209,5 +281,26 @@
         {/if}
       </div>
     </Disclosure>
+
+    {#if xhttpOn}
+      <Disclosure title="XHTTP 参数" hint="都有默认值，留空即为 Xray 默认值" bind:open={xhttpOpen} card={false} class="-mx-4 -mt-5 border-t">
+        <div class="flex flex-col gap-4 px-4">
+          {#if form.errors.xhttp}<p class="text-xs text-danger-text" role="alert">{form.errors.xhttp}</p>{/if}
+          {#each XHTTP_GROUPS as group (group.side)}
+            <section class="flex flex-col gap-2">
+              <div>
+                <h4 class="text-xs font-medium">{group.title}</h4>
+                <p class="text-xs text-fg-muted">{group.note}</p>
+              </div>
+              <div class="grid gap-x-4 gap-y-3 sm:grid-cols-2">
+                {#each XHTTP_FIELDS.filter((f) => f.side === group.side && (!f.shown || f.shown(v.xhttp))) as field (field.key)}
+                  {@render xhttpField(field)}
+                {/each}
+              </div>
+            </section>
+          {/each}
+        </div>
+      </Disclosure>
+    {/if}
   </div>
 </FormDialog>

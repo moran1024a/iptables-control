@@ -133,7 +133,15 @@ export interface NodeRule {
 
 /** Xray tunnel entry of an active node, for CDN origin pull (admin only). */
 export type TunnelProtocol = 'vmess' | 'vless' | 'trojan';
-export type TunnelTransport = 'ws' | 'httpupgrade' | 'grpc';
+export type TunnelTransport = 'ws' | 'httpupgrade' | 'grpc' | 'xhttp';
+export type XhttpMode = 'auto' | 'packet-up' | 'stream-up' | 'stream-one';
+/** XHTTP settings by Xray's names (VLESS only): the client mode, and only what is set away from Xray's defaults. */
+export interface TunnelXhttp {
+  mode?: XhttpMode;
+  headers?: Record<string, string>;
+  xmux?: Record<string, string | number>;
+  [key: string]: string | number | boolean | Record<string, string | number> | undefined;
+}
 export interface TunnelSettings {
   protocol: TunnelProtocol; transport: TunnelTransport;
   listen: string;                   // "" = all IPv4 and IPv6 addresses, else an IP literal
@@ -148,6 +156,7 @@ export interface TunnelSettings {
   domain: string;                   // host clients connect to
   client_port: number; client_tls: boolean;
   sni: string; host: string;        // "" = same as domain
+  xhttp: TunnelXhttp;               // {} unless the transport is xhttp
 }
 export interface TunnelStatus {
   state?: 'installing' | 'running' | 'error' | 'stopped';   // absent until the agent reports
@@ -157,8 +166,8 @@ export interface TunnelStatus {
   at: Epoch | null;                 // when the state last changed
 }
 export type NodeTunnel =
-  | { enabled: false; supported: boolean }          // supported: the agent can run a tunnel; enabling is refused otherwise
-  | { enabled: true; supported: boolean; settings: TunnelSettings; warnings: string[];
+  | { enabled: false; supported: boolean; xhttp: boolean }   // supported: the agent can run a tunnel; xhttp: and XHTTP
+  | { enabled: true; supported: boolean; xhttp: boolean; settings: TunnelSettings; warnings: string[];
       users: string[];                              // links and configurations using the tunnel
       status: TunnelStatus; xray: string };         // xray: the version the panel deploys
 /** POST nodes/{id}/tunnel: blank or omitted fields are generated or keep their value; key_pem "" keeps the stored key. */

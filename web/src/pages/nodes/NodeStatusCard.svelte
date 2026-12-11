@@ -7,12 +7,17 @@
   import CommandBlock from './CommandBlock.svelte';
   import { AGENT_UPDATE_TEXT, installed } from './node-logic';
 
-  type Props = { detail: NodeDetail; now: number; busy?: boolean; onforce: () => void };
-  let { detail, now, busy = false, onforce }: Props = $props();
+  type Props = { detail: NodeDetail; now: number; busy?: boolean; onforce: () => void; onsync: () => void };
+  let { detail, now, busy = false, onforce, onsync }: Props = $props();
   const node = $derived(detail.node);
   const passive = $derived(node.desired_mode === 'passive');
   const manual = $derived(passive || node.manual_required);
   const ready = $derived(installed(node));
+  // The panel can reach a passive node only through its wake-up port.
+  const canSync = $derived(
+    passive && node.wake_enabled && !!node.wake_port && node.installed_agent === 'passive' && !node.manual_required && node.status !== 'deleting',
+  );
+  const waking = $derived(node.wake?.state === 'waiting' && node.wake.generation === node.desired_generation);
 
   type Summary = { title: string; text: string; command?: string };
   /** What the current state means and what, if anything, the operator should do next. */
@@ -79,7 +84,12 @@
 
 <section class="flex flex-col gap-3.5 rounded-lg border bg-surface p-4 shadow-sm">
   <div class="flex flex-col gap-1.5">
-    <h2 class="text-[0.9375rem] font-semibold">{summary.title}</h2>
+    <div class="flex items-start justify-between gap-3">
+      <h2 class="text-[0.9375rem] font-semibold">{summary.title}</h2>
+      {#if canSync}
+        <Button size="sm" disabled={busy || waking} onclick={onsync}>{waking ? '同步中…' : '立即同步'}</Button>
+      {/if}
+    </div>
     {#if summary.text}<p class="text-[0.8667rem] leading-relaxed text-fg-muted">{summary.text}</p>{/if}
     {#if summary.command}<CommandBlock text={summary.command} prompt class="mt-1 max-w-md" />{/if}
     {#if node.status === 'deleting'}

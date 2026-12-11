@@ -136,6 +136,51 @@ func TestRenderXray(t *testing.T) {
 	}
 }
 
+// xhttpTunnel is the vector's tunnel as VLESS over XHTTP, with settings as the server sends them.
+func xhttpTunnel(c Config, xhttp string) string {
+	t := strings.Replace(c.Tunnel, `"vmess"`, `"vless"`, 1)
+	return strings.Replace(t, `"transport":"ws"`, `"transport":"xhttp","xhttp":`+xhttp, 1)
+}
+
+func TestXHTTPTunnel(t *testing.T) {
+	c := vectorConfig(t)
+	s, err := parseTunnel(xhttpTunnel(c, `{"scMaxBufferedPosts":50,"xPaddingBytes":"200-800"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := renderXray(s, c.Users, 23456, "C", "K")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Inbounds []struct {
+			Stream struct {
+				Network string `json:"network"`
+				XHTTP   M      `json:"xhttpSettings"`
+			} `json:"streamSettings"`
+		} `json:"inbounds"`
+	}
+	if err = json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	in := doc.Inbounds[0].Stream
+	if in.Network != "xhttp" || in.XHTTP["path"] != "/abc" || in.XHTTP["scMaxBufferedPosts"].(float64) != 50 ||
+		in.XHTTP["xPaddingBytes"] != "200-800" || len(in.XHTTP) != 3 {
+		t.Fatalf("stream %+v", in)
+	}
+	for _, bad := range []string{
+		strings.Replace(xhttpTunnel(c, `{}`), `"vless"`, `"vmess"`, 1),
+		strings.Replace(xhttpTunnel(c, `{}`), `,"xhttp":{}`, ``, 1),
+		strings.Replace(c.Tunnel, `"transport":"ws"`, `"transport":"ws","xhttp":{}`, 1),
+		xhttpTunnel(c, `{"host":"a.example.com"}`),
+		xhttpTunnel(c, `{"downloadSettings":{}}`),
+	} {
+		if _, err := parseTunnel(bad); err == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+}
+
 func TestParseStats(t *testing.T) {
 	values, ok := parseStats([]byte(`{"stat":[{"name":"user>>>r12>>>traffic>>>uplink","value":312},
 		{"name":"user>>>r12>>>traffic>>>downlink"},{"name":"user>>>r3>>>traffic>>>downlink","value":9},

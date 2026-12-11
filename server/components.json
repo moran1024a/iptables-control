@@ -4,8 +4,8 @@
     2,
     3
   ],
-  "server": "0.7.1-rc.3",
-  "active_agent": "0.7.1-rc.1",
+  "server": "0.7.1-rc.4",
+  "active_agent": "0.7.1-rc.4",
   "passive_agent": "0.7.0",
   "wake_agent": "0.7.0",
   "manager": "0.7.0",

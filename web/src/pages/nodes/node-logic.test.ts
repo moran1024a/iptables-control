@@ -16,6 +16,8 @@ import {
   tunnelDraft,
   tunnelErrors,
   tunnelState,
+  parseHeaders,
+  XHTTP_FIELDS,
   usableIPv4,
   usedPercent,
   validateRows,
@@ -108,7 +110,7 @@ describe('tunnel', () => {
   };
   const saved: TunnelSettings = {
     protocol: 'vless', transport: 'ws', listen: '2001:db8::1', port: 10050, path: '/abc', origin: 'https', cert: 'pem',
-    cert_pem: 'CERT', key_pem: '', has_key: true, egress: 'b', domain: 'cdn.example.com', client_port: 8443, client_tls: true, sni: '', host: 'h.example.com',
+    cert_pem: 'CERT', key_pem: '', has_key: true, egress: 'b', domain: 'cdn.example.com', client_port: 8443, client_tls: true, sni: '', host: 'h.example.com', xhttp: {},
   };
 
   it('labels tunnel rules and states', () => {
@@ -156,5 +158,30 @@ describe('tunnel', () => {
     expect(tunnelBody({ ...tunnelDraft(node, saved), transport: 'grpc' }, saved).path).toBe('');
     expect(tunnelBody({ ...tunnelDraft(node, saved), transport: 'grpc', path: 'svc' }, saved).path).toBe('svc');
     expect(tunnelBody({ ...tunnelDraft(node, saved), transport: 'httpupgrade' }, saved).path).toBe('/abc');
+    expect('xhttp' in edited).toBe(false);
+  });
+
+  it('round-trips XHTTP settings and sends only what has an effect', () => {
+    const xhttp = { mode: 'stream-one' as const, xPaddingBytes: '200-800', noGRPCHeader: true, sessionIDTable: 'hex', sessionIDLength: 16,
+      headers: { 'User-Agent': 'Mozilla/5.0' }, xmux: { maxConcurrency: '16-32', hKeepAlivePeriod: -1 } };
+    const draft = tunnelDraft(node, { ...saved, transport: 'xhttp', xhttp });
+    expect(draft.xhttp).toMatchObject({ mode: 'stream-one', xPaddingBytes: '200-800', noGRPCHeader: true, noSSEHeader: false,
+      sessionIDLength: '16', headers: 'User-Agent: Mozilla/5.0', maxConcurrency: '16-32', hKeepAlivePeriod: '-1', scMaxBufferedPosts: '' });
+    expect(tunnelBody(draft, saved).xhttp).toEqual({ ...xhttp, sessionIDLength: '16', xmux: { maxConcurrency: '16-32', hKeepAlivePeriod: '-1' } });
+    // Fields without effect are not sent: obfuscation settings while it is off, a key for the path, a length without a table.
+    const hidden = { ...draft.xhttp, xPaddingKey: 'k', sessionIDKey: 'k', sessionIDTable: '', seqPlacement: 'path', seqKey: 'k' };
+    expect(Object.keys(tunnelBody({ ...draft, xhttp: hidden }, saved).xhttp ?? {}).sort()).toEqual(['headers', 'mode', 'noGRPCHeader', 'seqPlacement', 'xPaddingBytes', 'xmux']);
+    // Defaults follow the other fields.
+    const field = (key: string) => XHTTP_FIELDS.find((f) => f.key === key)!;
+    expect(field('sessionIDKey').fallback({ sessionIDPlacement: 'header' })).toBe('X-Session');
+    expect(field('uplinkChunkSize').fallback({ uplinkDataPlacement: 'cookie' })).toBe('2048-3072');
+    expect(field('uplinkChunkSize').fallback({ scMaxEachPostBytes: '500000' })).toBe('500000');
+    expect(field('maxConnections').fallback({ maxConcurrency: '8' })).toBe('不限');
+    expect(field('maxConnections').fallback({ maxConcurrency: '0' })).toBe('3');
+    expect(field('scMaxEachPostBytes').fallback({ uplinkDataPlacement: 'header' })).toBe('4000');
+    expect(field('scMaxEachPostBytes').fallback({})).toBe('1000000');
+    expect(tunnelDraft(node).xhttp).toMatchObject({ mode: 'auto', xPaddingBytes: '', xPaddingObfsMode: false });
+    expect(tunnelErrors({ ...draft, xhttp: { ...draft.xhttp, headers: 'nocolon' } }, true)).toEqual({ 'xhttp.headers': '「nocolon」不是「名称: 值」格式' });
+    expect(parseHeaders('A: 1\n\n B : x:y ')).toEqual({ headers: { A: '1', B: 'x:y' } });
   });
 });

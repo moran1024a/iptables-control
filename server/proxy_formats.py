@@ -218,25 +218,21 @@ def link_error(node):
     return ""
 
 
-# Values that set nothing: panels export them and Mihomo ignores them.
-UNSET = {"type": ("tcp", "raw"), "headerType": ("none",), "security": ("none",)}
+# Like Mihomo's own link import, the conversion reads what Mihomo can use and ignores the rest,
+# including settings that do nothing here (TLS settings without TLS, a Host on plain TCP).
+# It refuses only what Mihomo would turn into a different proxy, and malformed values.
 
 
-def allowed(q, keys):
-    unknown = sorted(k for k in set(q) - set(keys) if q[k] not in ("", None, *UNSET.get(k, ())))
-    if unknown:
-        raise ValueError("Mihomo 暂不支持转换参数：" + ", ".join(sorted(unknown)))
-
-
-TLS_KEYS = {"sni", "peer", "alpn", "fp", "insecure", "allowInsecure", "allow_insecure", "skip-cert-verify"}
-# Xray applies "extra" to xhttp only.
-STREAM_KEYS = {"type", "host", "path", "serviceName", "headerType", "mode", "extra"}
+def pin(value):
+    """A certificate SHA-256 as Mihomo reads it; colons, as OpenSSL prints it, are allowed."""
+    value = value.strip().replace(":", "")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+        raise ValueError("无效的证书 SHA256")
+    return value
 
 
 def tls_options(out, q, node, enabled, fingerprint=True):
     if not enabled:
-        if any(q.get(k) for k in TLS_KEYS):
-            raise ValueError("TLS 参数需要启用 TLS")
         return
     key = "servername" if out["type"] in ("vless", "vmess") else "sni"
     out[key] = q.get("sni") or q.get("peer") or node["host"]
@@ -247,9 +243,7 @@ def tls_options(out, q, node, enabled, fingerprint=True):
         out["skip-cert-verify"] = values[0]
     if q.get("alpn"):
         out["alpn"] = q["alpn"].split(",")
-    if q.get("fp"):
-        if not fingerprint:
-            raise ValueError("此协议不支持转换 TLS 指纹参数")
+    if q.get("fp") and fingerprint:
         out["client-fingerprint"] = q["fp"]
 
 
@@ -345,20 +339,19 @@ def xhttp_options(q):
 
 def stream_options(out, q):
     network, header = q.get("type") or "tcp", q.get("headerType") or "none"
-    if header not in ("none", "http") or header == "http" and network not in ("tcp", "raw"):
+    # Header camouflage exists on TCP only.
+    if network in ("tcp", "raw") and header not in ("none", "http"):
         raise ValueError("Mihomo 暂不支持转换此传输方式")
     # In Xray share links type=http is HTTP/2; headerType=http is HTTP/1.1 camouflage over TCP.
-    network = "http" if header == "http" else {"raw": "tcp", "http": "h2"}.get(network, network)
+    network = "http" if network in ("tcp", "raw") and header == "http" else {"raw": "tcp", "http": "h2"}.get(network, network)
     if network not in ("tcp", "ws", "grpc", "httpupgrade") + (() if out["type"] == "trojan" else ("http", "h2")) + (
             ("xhttp",) if out["type"] == "vless" else ()):
         raise ValueError("Mihomo 暂不支持转换此传输方式")
     # gRPC multi mode is a client-side choice; servers also accept Mihomo's gun mode.
-    if q.get("mode") and not (network == "grpc" and q["mode"] in ("gun", "multi") or network == "xhttp"):
+    if network == "grpc" and q.get("mode") not in (None, "", "gun", "multi"):
         raise ValueError("Mihomo 暂不支持转换此传输方式")
     if network == "h2" and not out["tls"]:
         raise ValueError("HTTP/2 传输需要 TLS")
-    if network == "tcp" and any(q.get(k) for k in ("host", "path", "serviceName")):
-        raise ValueError("TCP 传输含有无法转换的伪装参数")
     hosts = [h for h in q.get("host", "").split(",") if h]
     if network in ("ws", "httpupgrade"):
         out["network"] = "ws"
@@ -367,10 +360,14 @@ def stream_options(out, q):
             opts["headers"] = {"Host": q["host"]}
         if network == "httpupgrade":
             opts["v2ray-http-upgrade"] = True
+        if re.fullmatch(r"[0-9]{1,6}", q.get("ed", "")) and int(q["ed"]):  # early data
+            if network == "httpupgrade":
+                opts["v2ray-http-upgrade-fast-open"] = True
+            else:
+                opts.update({"max-early-data": int(q["ed"]),
+                             "early-data-header-name": q.get("eh") or "Sec-WebSocket-Protocol"})
         out["ws-opts"] = opts
     elif network == "grpc":
-        if q.get("host") or q.get("path"):
-            raise ValueError("暂不支持转换 gRPC authority/path，请使用 serviceName")
         out.update(network="grpc", **{"grpc-opts": {"grpc-service-name": q.get("serviceName", "")}})
     elif network == "http":
         opts = {"path": [q.get("path") or "/"]}
@@ -392,8 +389,13 @@ def mihomo(node, name):
     out = dict(name=name, type="ss" if protocol == "shadowsocks" else protocol,
                server=node["host"], port=node["port"], udp=protocol != "http")
     if protocol == "shadowsocks":
-        allowed(q, {"plugin"})
+        # Xray can carry SS over another transport or TLS; Mihomo's SS cannot.
+        if (q.get("type") or "tcp") not in ("tcp", "raw") or q.get("security") not in (None, "", "none") \
+                or q.get("headerType") not in (None, "", "none"):
+            raise ValueError("Mihomo 暂不支持转换此传输方式")
         out.update(cipher=p["method"], password=p["password"])
+        if q.get("uot") in ("1", "true") or q.get("udp-over-tcp") in ("1", "true"):
+            out["udp-over-tcp"] = True
         if q.get("plugin"):
             plugin, *parts = q["plugin"].split(";")
             opts = unique_pairs([s.split("=", 1) if "=" in s else (s, True) for s in parts if s])
@@ -411,9 +413,9 @@ def mihomo(node, name):
         return out
     if protocol == "vmess" and "vmess" in p:
         v = p["vmess"]
-        allowed(v, {"v", "ps", "add", "port", "id", "aid", "scy", "net", "type", "host", "path", "tls", "sni", "alpn", "fp", "insecure"})
         q = {"type":v.get("net") or "tcp", "security":v.get("tls") or "none"}
-        q.update({k:str(v[k]) for k in ("sni", "alpn", "fp", "insecure", "host", "path") if v.get(k) not in ("", None) and k in v})
+        q.update({k:str(v[k]) for k in ("sni", "alpn", "fp", "insecure", "allowInsecure", "host", "path", "pcs")
+                  if v.get(k) not in ("", None) and k in v})
         if q["type"] == "grpc":
             q["serviceName"] = q.pop("path", "")
         # v2rayN keeps the TCP camouflage, or the gRPC mode, in "type".
@@ -423,7 +425,6 @@ def mihomo(node, name):
         if out['cipher'] not in ('auto','aes-128-gcm','chacha20-poly1305','none','zero'):
             raise ValueError('Mihomo 暂不支持此 VMess 加密方式')
     if protocol in ("vless", "vmess", "trojan"):
-        allowed(q, TLS_KEYS | STREAM_KEYS | {"security"} | ({"encryption", "flow", "pbk", "sid", "spx"} if protocol == "vless" else set()))
         security = q.get("security") or ("tls" if protocol == "trojan" else "none")
         if security not in ("none", "tls", "reality") or security == "reality" and protocol != "vless":
             raise ValueError("不支持此安全模式")
@@ -438,26 +439,26 @@ def mihomo(node, name):
             else:
                 out["encryption"] = encryption(q.get("encryption") or "none")
                 if q.get("flow"):
-                    if q["flow"] != "xtls-rprx-vision":
+                    # The udp443 variant only stops the Xray client from blocking QUIC; the server sees vision.
+                    if q["flow"] not in ("xtls-rprx-vision", "xtls-rprx-vision-udp443"):
                         raise ValueError("不支持此 VLESS flow")
-                    out["flow"] = q["flow"]
+                    out["flow"] = "xtls-rprx-vision"
         tls_options(out, q, node, security != "none")
         if security == "reality":
             out["reality-opts"] = {"public-key":q["pbk"], "short-id":q.get("sid", "")}
             # spiderX only shapes what the client fetches after a failed Reality check; Mihomo has none.
             out.setdefault("client-fingerprint", "chrome")
-        elif any(q.get(k) for k in ("pbk", "sid")):
-            raise ValueError("Reality 参数需要启用 Reality")
+        elif security == "tls" and q.get("pcs"):
+            # Xray pins any of several certificates; Mihomo pins one, so several are left to the CA check.
+            pins = [pin(v) for v in q["pcs"].split(",") if v.strip()]
+            if len(pins) == 1:
+                out["fingerprint"] = pins[0]
         stream_options(out, q)
         return out
     if protocol in ("socks5", "http"):
-        allowed(q, {"sni", "insecure", "skip-cert-verify"})
         out.update(username=p["username"], password=p["password"], tls=p["tls"])
         tls_options(out, q, node, p["tls"])
         return out
-    extra = ({"obfs", "obfs-password", "pinSHA256", "mport", "up", "down"} if protocol == "hysteria2" else
-             {"congestion_control", "udp_relay_mode", "disable_sni", "reduce_rtt"} if protocol == "tuic" else set())
-    allowed(q, (TLS_KEYS - {"fp"}) | extra)
     out["password"] = p["password"]
     tls_options(out, q, node, True, fingerprint=False)
     if protocol == "hysteria2":
@@ -466,17 +467,12 @@ def mihomo(node, name):
                 if not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?(?:\s*[KMGT]?bps)?', q[direction], re.I):
                     raise ValueError('无效的 Hysteria2 带宽参数')
                 out[direction] = q[direction]
-        if q.get("obfs"):
+        if q.get("obfs") not in (None, "", "none"):
             if q["obfs"] != "salamander" or not q.get("obfs-password"):
                 raise ValueError("Hysteria2 仅支持带密码的 salamander 混淆")
             out.update(obfs=q["obfs"], **{"obfs-password":q["obfs-password"]})
-        elif q.get("obfs-password"):
-            raise ValueError("缺少 Hysteria2 混淆方式")
         if q.get("pinSHA256"):
-            pin = q["pinSHA256"].replace(":", "")
-            if not re.fullmatch(r"[0-9a-fA-F]{64}", pin):
-                raise ValueError("无效的证书 SHA256")
-            out["fingerprint"] = pin
+            out["fingerprint"] = pin(q["pinSHA256"])
         if q.get("mport"):
             for part in q["mport"].split(","):
                 nums = part.split("-")

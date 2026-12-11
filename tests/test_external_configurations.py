@@ -74,12 +74,41 @@ class FormatTests(unittest.TestCase):
             with self.subTest(uri=uri[:50]), self.assertRaises(ValueError): proxy_formats.parse(uri)
 
     def test_security_options_cannot_be_silently_discarded(self):
-        for uri in ['hy2://p@example.com?pinSHA256=bad', 'anytls://p@example.com:443?future_security=1',
-                    'https://example.com?insecure=1&skip-cert-verify=0']:
+        for uri in ['hy2://p@example.com?pinSHA256=bad', 'https://example.com?insecure=1&skip-cert-verify=0',
+                    f'vless://{UUID}@example.com:443?security=tls&pcs=bad']:
             with self.subTest(uri=uri), self.assertRaises(ValueError):
                 proxy_formats.mihomo(proxy_formats.parse(uri),'test')
         node = proxy_formats.parse('hy2://p@example.com?pinSHA256='+'ab'*32)
         self.assertEqual(proxy_formats.mihomo(node,'test')['fingerprint'],'ab'*32)
+
+    def test_links_convert_like_mihomo_imports_them(self):
+        """Settings Mihomo has no use for are ignored, as Mihomo's own link import does."""
+        convert = lambda uri: proxy_formats.mihomo(proxy_formats.parse(uri), 'test')
+        key = base64.urlsafe_b64encode(b'p' * 32).decode().rstrip('=')
+        vmess = 'vmess://' + base64.b64encode(json.dumps(dict(
+            v='2', add='vm.example.com', port='443', id=UUID, net='ws', type='http', path='/', tls='tls',
+            allowInsecure='1', verify_cert=True)).encode()).decode()
+        for uri in (f'vless://{UUID}@r.example.com:443?security=reality&sni=s.example.com&pbk={key}&sid=ab&pqv=AAAA&ech=x',
+                    f'vless://{UUID}@n.example.com:80?type=ws&security=none&sni=n.example.com&fp=chrome&allowInsecure=0&pbk=x',
+                    f'vless://{UUID}@t.example.com:80?type=tcp&host=t.example.com&path=%2F&mode=multi',
+                    f'vless://{UUID}@g.example.com:443?security=tls&type=grpc&serviceName=g&authority=g.example.com',
+                    'trojan://p@t.example.com:443?type=ws&encryption=none&packetEncoding=xudp&vcn=t.example.com',
+                    'hy2://p@h.example.com?fp=chrome&obfs=none&obfs-password=x', vmess,
+                    f'tuic://{UUID}:p@u.example.com:443?version=5', ss_uri().split('#')[0] + '?group=g'):
+            with self.subTest(uri=uri[:40]):
+                convert(uri)
+        self.assertEqual(convert(vmess)['skip-cert-verify'], True)
+        self.assertEqual(convert(f'vless://{UUID}@v.example.com:443?security=reality&sni=s.example.com&pbk={key}'
+                                 '&sid=ab&flow=xtls-rprx-vision-udp443')['flow'], 'xtls-rprx-vision')
+        self.assertTrue(convert(ss_uri().split('#')[0] + '?uot=1')['udp-over-tcp'])
+        ws = f'vless://{UUID}@w.example.com:443?security=tls&path=%2Fw&ed=2048'
+        self.assertEqual(convert(ws + '&type=ws')['ws-opts'],
+                         {'path': '/w', 'max-early-data': 2048, 'early-data-header-name': 'Sec-WebSocket-Protocol'})
+        self.assertTrue(convert(ws + '&type=httpupgrade')['ws-opts']['v2ray-http-upgrade-fast-open'])
+        # Mihomo pins one certificate; Xray may list several, which are then left to the CA check.
+        pcs = f'vless://{UUID}@c.example.com:443?security=tls&pcs=' + 'AB:' * 31 + 'AB'
+        self.assertEqual(convert(pcs)['fingerprint'], 'AB' * 32)
+        self.assertNotIn('fingerprint', convert(pcs + ',' + 'cd' * 32))
 
     def test_links_clash_imports_convert_and_transports_follow_the_xray_standard(self):
         key = base64.urlsafe_b64encode(b'p' * 32).decode().rstrip('=')

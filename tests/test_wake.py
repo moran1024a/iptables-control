@@ -50,6 +50,34 @@ class WakeTests(Fixture, unittest.TestCase):
         token = self.db.execute('SELECT token FROM wake_jobs WHERE node_id=?', (nid,)).fetchone()[0]
         return self.report(nid, source='wake', wake_id=token)
 
+    def test_sync_now_wakes_a_passive_node_for_the_current_configuration(self):
+        nid, _ = self.setup_passive()
+        with self.assertRaises(errors.UserError):  # no wake-up to send
+            self.call('api_node_sync', {}, nid)
+        job = self.enable(nid)
+        with self.db:
+            self.db.execute("UPDATE wake_jobs SET state='timeout' WHERE node_id=?", (nid,))
+        node = database.get_node(self.db, nid)
+        result = self.call('api_node_sync', {}, nid)
+        self.assertEqual((result['wake']['state'], result['wake']['generation']),
+                         ('waiting', node['desired_generation'] + 1))
+        self.assertNotEqual(self.db.execute('SELECT token FROM wake_jobs WHERE node_id=?', (nid,)).fetchone()[0],
+                            job['token'])
+        texts = [r[0] for r in self.db.execute('SELECT text FROM events WHERE node_id=? ORDER BY id DESC LIMIT 2', (nid,))]
+        self.assertEqual(texts, ['已安排远程唤醒，30 秒内等待同步确认', '发起立即同步'])
+        # The node confirms the same rules, and the wake-up completes.
+        operation = self.begin_wake(nid)
+        self.assertEqual(self.ack(nid, operation, source='wake'), 'confirmed')
+        node = database.get_node(self.db, nid)
+        self.assertEqual(wake.summary(self.db, node)['state'], 'confirmed')
+        self.assertEqual(node_state.node_status(self.db, node, int(time.time())), 'synced')
+        for change in ("UPDATE nodes SET manual_required=1 WHERE id=?", "UPDATE nodes SET deleting=1 WHERE id=?"):
+            with self.subTest(change=change):
+                with self.db:
+                    self.db.execute(change, (nid,))
+                with self.assertRaises(errors.UserError):
+                    self.call('api_node_sync', {}, nid)
+
     def test_default_off_and_explicit_port_reservation(self):
         nid, config = self.setup_passive()
         node = database.get_node(self.db, nid)

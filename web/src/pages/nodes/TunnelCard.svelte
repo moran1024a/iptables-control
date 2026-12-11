@@ -29,6 +29,12 @@
     return address ? address.host + (address.name ? ` · ${address.name}` : '') : on.settings.egress;
   });
 
+  /** XHTTP settings changed from Xray's defaults, xmux ones counted one by one. */
+  const xhttpChanged = $derived.by(() => {
+    const { mode: _, xmux, ...rest } = on?.settings.xhttp ?? {};
+    return Object.keys(rest).length + Object.keys(xmux ?? {}).length;
+  });
+
   let open = $state(false);
   let busy = $state<'' | 'rotate' | 'disable'>('');
   /** The server's refusal to disable, naming the links that still use the tunnel. */
@@ -129,6 +135,10 @@
         <dd class="break-all">{#if s.listen}<code class="font-mono">{hostPort(s.listen, s.port)}</code>{:else}全部地址 · 端口 <code class="font-mono">{s.port}</code>{/if}</dd>
         <dt>{s.transport === 'grpc' ? 'serviceName' : '路径'}</dt>
         <dd class="font-mono break-all">{s.path}</dd>
+        {#if s.transport === 'xhttp'}
+          <dt>XHTTP</dt>
+          <dd>{s.xhttp.mode ?? 'auto'} 模式 · {xhttpChanged ? `${xhttpChanged} 项参数已调整` : '参数均为默认值'}</dd>
+        {/if}
         <dt>出口</dt>
         <dd>{egress}</dd>
         <dt>客户端连接</dt>
@@ -146,4 +156,4 @@
   {/if}
 </Card>
 
-<TunnelDialog bind:open {node} settings={on?.settings ?? null} onsaved={saved} />
+<TunnelDialog bind:open {node} settings={on?.settings ?? null} xhttp={tunnel.xhttp} onsaved={saved} />

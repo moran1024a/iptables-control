@@ -365,6 +365,16 @@ class Resources:
         return {"key": key}
 
     @node_sync.track_mutation
+    def api_node_sync(self, conn, body, node_id):
+        """Wake a passive node now to confirm the current configuration, as a change would."""
+        n = database.get_node(conn, node_id)
+        if n["deleting"] or n["manual_required"] or not wake.eligible(n):
+            raise errors.UserError("只有已开启远程唤醒的被动节点可以立即同步")
+        lifecycle.add_event(conn, node_id, "发起立即同步")
+        node_sync.retry_nodes(conn, [node_id])
+        return {"wake": wake.summary(conn, database.get_node(conn, node_id))}
+
+    @node_sync.track_mutation
     def api_node_del(self, conn, body, node_id):
         n = database.get_node(conn, node_id)
         force = self.query.get("force") == ["1"]

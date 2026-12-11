@@ -218,7 +218,7 @@ func (a *Agent) handshake(ctx context.Context, ws *websocket.Conn, write func(M)
 	a.stateMu.Lock()
 	current := a.config
 	a.stateMu.Unlock()
-	if err := write(M{"type": "hello", "protocol": 3, "version": version, "auto_update": a.autoUpdate, "installation_id": a.installation, "boot_id": a.boot, "generation": current.Generation, "hash": current.Hash, "capabilities": []string{"address_routing", "nftables", "traffic", "metrics", "ports", "queries", "network_quality", "network_quality_icmp", "network_quality_tcp", "forwarding_health", "xray_tunnel"}}); err != nil {
+	if err := write(M{"type": "hello", "protocol": 3, "version": version, "auto_update": a.autoUpdate, "installation_id": a.installation, "boot_id": a.boot, "generation": current.Generation, "hash": current.Hash, "capabilities": []string{"address_routing", "nftables", "traffic", "metrics", "ports", "queries", "network_quality", "network_quality_icmp", "network_quality_tcp", "forwarding_health", "xray_tunnel", "xray_xhttp"}}); err != nil {
 		return "", err
 	}
 	helloCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
