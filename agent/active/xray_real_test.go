@@ -89,6 +89,9 @@ func TestRealXrayTunnel(t *testing.T) {
 		}
 	}
 	apply("first start")
+	if info, err := os.Stat(a.apiSocket()); err != nil || info.Mode()&os.ModeSocket == 0 || info.Mode().Perm() != 0600 {
+		t.Fatalf("expected private API socket: %v %v", info, err)
+	}
 	started := unit.invocation
 	client5 := startClient(t, bin, dir, "c5", first, entry)
 	if err = through(client5, echo); err != nil {
@@ -184,6 +187,14 @@ func (p *xrayProcess) install(t *testing.T) {
 			return []byte(p.invocation + "\n"), nil
 		case "restart":
 			p.stop()
+			// systemd recreates the private RuntimeDirectory on every start.
+			dir := filepath.Join(filepath.Dir(p.config), "api")
+			if err := os.RemoveAll(dir); err != nil {
+				return nil, err
+			}
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return nil, err
+			}
 			bin := strings.TrimSpace(readText(filepath.Join(filepath.Dir(p.config), "binary")))
 			p.cmd = exec.Command(bin, "run", "-c", p.config)
 			p.cmd.Stdout, p.cmd.Stderr = &p.output, &p.output

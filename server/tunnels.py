@@ -16,7 +16,7 @@ import ssl
 import tempfile
 import time
 import uuid
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, urlencode
 import base64
 import database
 import errors
@@ -257,8 +257,11 @@ def xhttp_check(raw):
     limit = out.get("serverMaxHeaderBytes", HEADER_LIMIT)
     headers = out.get("uplinkDataPlacement") in ("cookie", "header")
     batch = upper(out.get("scMaxEachPostBytes"), HEADER_POST_BYTES) if headers else 0
-    if -(-batch * 4 // 3) + upper(out.get("xPaddingBytes"), 1000) + HEADER_SLACK > limit:
-        if headers and "scMaxEachPostBytes" in out:
+    custom = sum(len(name) + len(text.encode("utf-8")) + 32 for name, text in out.get("headers", {}).items())
+    if -(-batch * 4 // 3) + upper(out.get("xPaddingBytes"), 1000) + HEADER_SLACK + custom > limit:
+        if custom:
+            field = "headers"
+        elif headers and "scMaxEachPostBytes" in out:
             field = "scMaxEachPostBytes"
         elif "xPaddingBytes" in out:
             field = "xPaddingBytes"
@@ -574,17 +577,24 @@ def outbound(target):
     params = json.loads(target["params"])
     node = dict(protocol="vless" if kind == "vless-enc" else kind, host=target["host"],
                 port=target["port"], params=params)
+    q = dict(params.get("share_query", []))
+    pins = []
     try:
+        if kind == "vless-enc" and q.get("security") == "tls" and q.get("pcs"):
+            # Xray accepts the entire list. Do not apply Mihomo's single-pin restriction here.
+            pins = proxy_formats.certificate_pins(q.pop("pcs"))
+            node["params"] = dict(params, share_query=list(q.items()))
         m = proxy_formats.mihomo(node, "target")
     except ValueError as exc:
         raise errors.UserError("隧道转发无法使用此目标：" + str(exc)) from None
     if kind == "shadowsocks":
         if m.get("plugin"):
             raise errors.UserError("隧道转发不支持带插件的 SS 目标")
+        if m.get("udp-over-tcp"):
+            raise errors.UserError("隧道转发的 Xray 不支持 SS UOT，请使用内核转发")
         if m["cipher"] not in SS_METHODS:
             raise errors.UserError(f"隧道转发的 Xray 不支持 SS 加密方式 {m['cipher']}")
         return dict(protocol="shadowsocks", settings=dict(method=m["cipher"], password=m["password"]))
-    q = dict(params.get("share_query", []))
     account = dict(id=m["uuid"], encryption=m["encryption"])
     if m.get("flow"):
         account["flow"] = m["flow"]
@@ -594,8 +604,21 @@ def outbound(target):
         opts = m["ws-opts"]
         upgrade = opts.get("v2ray-http-upgrade")
         stream["network"] = "httpupgrade" if upgrade else "ws"
+        path = opts["path"]
+        if q.get("ed") not in (None, "", "0"):
+            if not re.fullmatch(r"[0-9]{1,6}", q["ed"]):
+                raise errors.UserError("隧道转发的 Early Data 长度无效")
+            if (q.get("eh") or "Sec-WebSocket-Protocol").lower() != "sec-websocket-protocol":
+                raise errors.UserError("隧道转发的 Xray 不支持自定义 Early Data 请求头")
+            # Xray reads ed from the transport path query, including HTTPUpgrade.
+            base, _, fragment = path.partition("#")
+            existing = parse_qs(base.partition("?")[2], keep_blank_values=True).get("ed")
+            if existing is None:
+                path = base + ("&" if "?" in base else "?") + "ed=" + q["ed"] + ("#" + fragment if fragment else "")
+            elif existing != [q["ed"]]:
+                raise errors.UserError("目标路径与链接的 Early Data 长度冲突")
         stream["httpupgradeSettings" if upgrade else "wsSettings"] = dict(
-            path=opts["path"], host=opts.get("headers", {}).get("Host", ""))
+            path=path, host=opts.get("headers", {}).get("Host", ""))
     elif network == "grpc":
         stream.update(network="grpc", grpcSettings=dict(serviceName=m["grpc-opts"]["grpc-service-name"]))
     elif network != "tcp":
@@ -606,7 +629,9 @@ def outbound(target):
             tls["alpn"] = m["alpn"]
         if m.get("client-fingerprint"):
             tls["fingerprint"] = m["client-fingerprint"]
-        if m.get("skip-cert-verify"):
+        if pins:
+            tls["pinnedPeerCertSha256"] = ",".join(pins)
+        elif m.get("skip-cert-verify"):
             raise errors.UserError("隧道转发不支持跳过证书校验的 VLESS 目标")
         stream.update(security="tls", tlsSettings=tls)
     elif q.get("security") not in (None, "", "none"):

@@ -415,21 +415,20 @@ def queue(c, config, now, settled=None):
         c.execute("UPDATE configurations SET applied=NULL WHERE id=?", (config["id"],))
         config = dict(config, applied=None)
     plan = json.loads(config["desired"])
-    current = runtime_plan(config)
-    comparison = copy.deepcopy(plan)
+    applied = json.loads(config["applied"]) if config["applied"] else None
+    current = applied["plan"] if applied else None
+    comparison = dict(plan)
     if current and comparison.get("port") is None:
         comparison["port"] = current.get("port")
     target = target_addresses.resolve(c, plan)
-    previous_intent = json.loads(config["applied"]).get("intent", current) if current else None
     if (
         current
-        and operational(comparison) in (operational(current), operational(previous_intent))
-        and (target["host"], target["port"])
-        == (applied_target(c, config)["host"], applied_target(c, config)["port"])
-        and entry_spec(c, plan, target)
-        == json.loads(config["applied"])["rules"][0].get("spec", "")
+        and (target["host"], target["port"]) == (applied["target"]["host"], applied["target"]["port"])
+        and entry_spec(c, plan, target) == applied["rules"][0].get("spec", "")
+        and operational(comparison) in (operational(current), operational(applied.get("intent", current)))
     ):
-        applied = json.loads(config["applied"])
+        if config["state"] == "active" and not config["error"] and applied.get("intent") == plan:
+            return
         # Reflect presentation/vertex changes while preserving the confirmed wire settings.
         projected = copy.deepcopy(plan)
         for key in ("port", "routing", "hop_addresses", "ingress_host"):
@@ -646,6 +645,8 @@ def tick(c, now=None):
             )
     exhausted = quotas.exhausted_nodes(c)
     paused = accounts.paused(c, now)
+    # A tick is one transaction. Only its final rules can be sent to a node.
+    before = node_sync.mutation_snapshot(c)
     for config in [
         dict(r) for r in c.execute(
             "SELECT f.*,t.suspended,g.account_id FROM configurations f "
@@ -653,19 +654,16 @@ def tick(c, now=None):
             "JOIN topologies t ON t.id=f.topology_id JOIN item_groups g ON g.id=t.group_id ORDER BY f.solo DESC,f.id"
         ).fetchall()
     ]:
-        before = node_sync.mutation_snapshot(c)
         job = c.execute(
             "SELECT * FROM jobs WHERE configuration_id=?", (config["id"],)
         ).fetchone()
         if quota_gate(c, config, job, exhausted.get(config["account_id"], set()), now,
                       paused.get(config["account_id"], "")):
-            changed = node_sync.finish_mutation(c, before) or changed
             continue
         if job:
             progress(c, config, job, now, acked, failing, waiters)
         else:
             queue(c, config, now, settled)
-        changed = node_sync.finish_mutation(c, before) or changed
         if (
             config["deleted"]
             and not c.execute(
@@ -683,7 +681,7 @@ def tick(c, now=None):
         "DELETE FROM topologies WHERE deleted=1 AND id NOT IN (SELECT topology_id FROM configurations)"
     )
     accounts.finish_deletions(c)
-    return changed
+    return node_sync.finish_mutation(c, before) or changed
 
 
 def retry(c, ident):

@@ -105,10 +105,13 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(convert(ws + '&type=ws')['ws-opts'],
                          {'path': '/w', 'max-early-data': 2048, 'early-data-header-name': 'Sec-WebSocket-Protocol'})
         self.assertTrue(convert(ws + '&type=httpupgrade')['ws-opts']['v2ray-http-upgrade-fast-open'])
-        # Mihomo pins one certificate; Xray may list several, which are then left to the CA check.
+        # Do not silently drop certificate pins on conversion.
         pcs = f'vless://{UUID}@c.example.com:443?security=tls&pcs=' + 'AB:' * 31 + 'AB'
         self.assertEqual(convert(pcs)['fingerprint'], 'AB' * 32)
-        self.assertNotIn('fingerprint', convert(pcs + ',' + 'cd' * 32))
+        self.assertNotIn('skip-cert-verify', convert(pcs + '&allowInsecure=1'))
+        for suffix in ('', '&allowInsecure=1'):
+            with self.assertRaisesRegex(ValueError, '指纹'):
+                convert(pcs + ',' + 'cd' * 32 + suffix)
 
     def test_links_clash_imports_convert_and_transports_follow_the_xray_standard(self):
         key = base64.urlsafe_b64encode(b'p' * 32).decode().rstrip('=')

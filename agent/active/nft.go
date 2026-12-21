@@ -76,7 +76,7 @@ func ownedNFTState(doc M) (M, bool) {
 }
 
 func (a *Agent) prepareNFT(c Config) (M, bool, error) {
-	if len(c.Rules) == 0 {
+	if len(c.Rules) == 0 && c.Tunnel == "" {
 		return a.nftState()
 	}
 	b, err := a.prepareCommand(nil, "nft", "-j", "list", "ruleset")
@@ -465,6 +465,11 @@ func (a *Agent) projection(c Config) []byte {
 	rows := append(append([]Rule{}, c.Rules...), c.Retired...)
 	seen := map[string]bool{}
 	lines := []string{"v=" + c.Hash}
+	if s, err := parseTunnel(c.Tunnel); err == nil {
+		// This file is ipt.sh's port inventory only. ID 0 reserves the listener
+		// during installation and restarts without exposing any credentials.
+		lines = append(lines, fmt.Sprintf("0 tcp %d 127.0.0.1 %d", s.Port, s.Port))
+	}
 	for _, r := range rows {
 		line := fmt.Sprintf("%d %s %d %s %d", r.ID, r.Protocol, r.Port, r.Host, r.TargetPort)
 		if r.Route != "" {

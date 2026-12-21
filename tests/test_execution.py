@@ -456,7 +456,9 @@ class BatchTests(Fixture, unittest.TestCase):
         a, b = self.node("入口"), self.node("中转")
         self.ready(a, b)
         ids = self.configs([a, b], [a, b], [a, b])
+        generation = database.get_node(self.db, b)["desired_generation"]
         self.tick()
+        self.assertEqual(database.get_node(self.db, b)["desired_generation"], generation + 1)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 3)
         # One sync of the relay prepares all three, one of the entry switches all three.
         self.assertEqual(self.run_syncs(), 2)

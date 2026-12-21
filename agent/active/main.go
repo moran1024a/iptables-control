@@ -286,7 +286,11 @@ func (a *Agent) applyControlConfig(ctx context.Context, msg M, monitor *qualityM
 		text = err.Error()
 		a.stateError = text
 	}
-	held := a.heldPorts()
+	result := M{"type": "apply_result", "op": msg["op"], "generation": c.Generation, "hash": c.Hash,
+		"mode": "active", "ok": text == "", "error": text, "version": version, "held_ports": a.heldPorts()}
+	if c.Tunnel != "" && a.tunnel.Spec == specDigest(c.Tunnel) && a.tunnel.State != "" {
+		result["tunnel"] = a.tunnel.report()
+	}
 	var finalRows []Usage
 	if len(c.Rules) == 0 {
 		finalRows = a.traffic()
@@ -299,7 +303,7 @@ func (a *Agent) applyControlConfig(ctx context.Context, msg M, monitor *qualityM
 			return err
 		}
 	}
-	if err := send(M{"type": "apply_result", "op": msg["op"], "generation": c.Generation, "hash": c.Hash, "mode": "active", "ok": text == "", "error": text, "version": version, "held_ports": held}); err != nil {
+	if err := send(result); err != nil {
 		return err
 	}
 	log.Printf("配置 generation=%d 完成，耗时=%s，成功=%t", c.Generation, time.Since(started).Round(time.Millisecond), text == "")

@@ -310,7 +310,7 @@ def save_topology(c, body, ident=None, *, account_id=None):
     return dict(id=ident, configurations=len(chosen), warnings=warnings(graph))
 
 
-def view(c, r, suspended=False, visible=None):
+def view(c, r, suspended=False, visible=None, statuses=None):
     applied = json.loads(r["applied"]) if r["applied"] else None
     desired = json.loads(r["desired"]) if r["desired"] else None
     job = c.execute("SELECT * FROM jobs WHERE configuration_id=?", (r["id"],)).fetchone()
@@ -336,13 +336,17 @@ def view(c, r, suspended=False, visible=None):
         elif c.execute("SELECT 1 FROM retirements WHERE configuration_id=?", (r["id"],)).fetchone():
             state = "quota_cleaning"
     if state == "active" and applied:
-        states = [
-            node_state.node_status(c, database.get_node(c, x["node_id"]), int(time.time()))
-            for x in applied["rules"]
-        ]
-        if any(s in ("error", "offline", "skew") for s in states):
-            state = "error"
-            error = "路径节点异常或离线"
+        # Checking the reported hash reads all the node's rules. Once per
+        # list request is enough even when hundreds of paths share the node.
+        if statuses is None:
+            statuses = {}
+        for rule in applied["rules"]:
+            nid = rule["node_id"]
+            if nid not in statuses:
+                statuses[nid] = node_state.node_status(c, database.get_node(c, nid), int(time.time()))
+            if statuses[nid] in ("error", "offline", "skew"):
+                state, error = "error", "路径节点异常或离线"
+                break
     plan = None if suspended else current or desired
     target = (
         execution.applied_target(c, r) if current else target_addresses.resolve(c, plan)
@@ -350,11 +354,22 @@ def view(c, r, suspended=False, visible=None):
     tunnel = bool(current or desired) and topology.tunnel_entry(current or desired)
     connection = None
     if current and not (r["deleted"] or suspended or entry_private):
-        connection = (
-            tunnels.connection(c, current["entry"], r["id"], r["name"])
-            if topology.tunnel_entry(current)
-            else target_config.connection(target, current["ingress_host"], current["port"], r["name"])
-        )
+        if tunnel:
+            node = database.get_node(c, entry)
+            try:
+                tunnels.ready(c, node)
+                # A secret rotation changes the users, but not the listener spec.
+                if node["applied_generation"] != node["desired_generation"]:
+                    raise errors.WaitingError("等待入口确认隧道配置")
+                connection = tunnels.connection(c, entry, r["id"], r["name"])
+            except errors.UserError as exc:
+                if state == "active":
+                    status = (tunnels.row(c, entry) or {}).get("status", {})
+                    waiting = isinstance(exc, errors.WaitingError) and status.get("state") not in ("error", "stopped")
+                    state = "waiting" if waiting else "error"
+                    error = str(exc)
+        else:
+            connection = target_config.connection(target, current["ingress_host"], current["port"], r["name"])
     return dict(
         id=r["id"],
         entry=r["entry"],
@@ -409,12 +424,14 @@ def resources(c, account_id=None):
     )
 
 
-def detail(c, ident, account_id=None):
+def detail(c, ident, account_id=None, *, statuses=None):
     database.require_owner(c, "topologies", ident, account_id)
     r = get_topology(c, ident)
     configs = members(c, ident)
     visible = database.visible_address_nodes(c, account_id)
-    views = [view(c, x, r["suspended"], visible) for x in configs]
+    if statuses is None:
+        statuses = {}
+    views = [view(c, x, r["suspended"], visible, statuses) for x in configs]
     graph = node_visibility.graph(json.loads(r["graph"]), visible)
     allowed = database.allowed_nodes(c, account_id)
     weights = {n["id"]: n["weight"] for n in c.execute("SELECT id,weight FROM nodes")
@@ -533,9 +550,12 @@ def detail(c, ident, account_id=None):
 
 
 def listing(c, account_id=None):
+    data = resources(c, account_id)
+    statuses = {n["id"]: n["status"] for n in data["nodes"]}
     return dict(
-        resources(c, account_id),
-        topologies=[detail(c, r["id"], account_id) for r in database.owned_rows(c, "topologies", account_id)],
+        data,
+        topologies=[detail(c, r["id"], account_id, statuses=statuses)
+                    for r in database.owned_rows(c, "topologies", account_id)],
     )
 
 
@@ -576,6 +596,7 @@ def action(c, body, ident, account_id=None):
 
 def configs(c, account_id=None):
     result = []
+    statuses = {}
     allowed = database.allowed_nodes(c, account_id)
     visible = database.visible_address_nodes(c, account_id)
     for r in sorted(
@@ -586,7 +607,7 @@ def configs(c, account_id=None):
         key=order(c, account_id),
     ):
         parent = get_topology(c, r["topology_id"])
-        v = view(c, r, parent["suspended"], visible)
+        v = view(c, r, parent["suspended"], visible, statuses)
         plan = json.loads(r["applied"])["plan"] if r["applied"] else json.loads(r["desired"])
         target = database.get_target(c, plan["target"])
         entry_visible = allowed is None or plan["entry"] in allowed

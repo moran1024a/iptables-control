@@ -89,17 +89,15 @@ def pair_rows(c, pair, since):
         port=pair["port"],
     )
     key = fingerprint(measurement_identity(identity))
-    return [
-        dict(r)
-        for r in c.execute(
-            "SELECT * FROM probe_samples WHERE task_id=? AND slot>=? ORDER BY slot", (key, since)
-        )
-    ]
+    for row in c.execute(
+        "SELECT * FROM probe_samples WHERE task_id=? AND slot>=? ORDER BY slot", (key, since)
+    ):
+        yield dict(row)
 
 
 def link_rows(c, spec, since, now, interval=10, *, bucket=None):
+    """Bindings never overlap. Stream one ordered interval at a time."""
     key = (spec["topology_id"], spec["section"], spec["protocol"])
-    rows = []
     for b in c.execute(
         """SELECT * FROM probe_bindings WHERE scope='topologies' AND owner_id=?
         AND section=? AND protocol=? AND started<=? AND (ended IS NULL OR ended>?) ORDER BY started,id""",
@@ -114,26 +112,23 @@ def link_rows(c, spec, since, now, interval=10, *, bucket=None):
         if b["status"]:
             # Unknown intervals contain no measurements. Keep their bounds/counts
             # per chart bucket instead of materializing every ten-second slot.
-            samples = []
-            cursor = start
+            # Keep synthetic samples on the binding's original cadence even
+            # when a refresh reads only the two edges of the chart.
+            cursor = start + (b["started"] - start) % interval
             while cursor < end:
                 stop = min(end, (cursor // bucket + 1) * bucket) if bucket else cursor + interval
                 count = (stop - 1 - cursor) // interval + 1
                 last = cursor + (count - 1) * interval
-                samples.append(dict(slot=cursor, last_slot=last, count=count,
-                                    status=b["status"], rtt=None, error=b["note"], resolved_ip=""))
+                yield dict(slot=cursor, last_slot=last, count=count, status=b["status"], rtt=None,
+                           error=b["note"], resolved_ip="", path_key=b["path_key"], path_label=b["path_label"])
                 cursor = last + interval
         else:
-            samples = [
-                dict(r)
-                for r in c.execute(
-                    """SELECT * FROM probe_samples
-                WHERE task_id=? AND slot>=? AND slot<?""",
-                    (b["task_id"], start, end),
-                )
-            ]
-        rows.extend(dict(r, path_key=b["path_key"], path_label=b["path_label"]) for r in samples)
-    return sorted(rows, key=lambda r: r["slot"])
+            for slot, status, rtt, error, ip, epoch, previous in c.execute(
+                """SELECT slot,status,rtt,error,resolved_ip,epoch,previous_slot FROM probe_samples
+                   WHERE task_id=? AND slot>=? AND slot<? ORDER BY slot""", (b["task_id"], start, end)
+            ):
+                yield dict(slot=slot, status=status, rtt=rtt, error=error, resolved_ip=ip, epoch=epoch,
+                           previous_slot=previous, task_id=b["task_id"], path_key=b["path_key"], path_label=b["path_label"])
 
 
 def cleanup(c, before):

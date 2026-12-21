@@ -253,19 +253,8 @@ async def view(monitor, body, now, authorize=None):
                     item["address"] = endpoint
             series = []
             for spec in section.pop("probes"):
-                rows = probe_store.link_rows(
-                    c, spec, now - max(body.get("range", 900), 300) - 300, now,
-                    bucket=q.HISTORY_STEPS[body.get("range", 900)],
-                )
+                history = q.link_history(c, monitor, spec, body.get("range", 900), now)
                 why = reason(monitor, spec, nodes)
-                history = q.summarize(rows, body.get("range", 900), now)
-                history["summary"] = q.aggregate(
-                    [
-                        r
-                        for r in rows
-                        if now - 300 <= r["slot"] <= now and r["path_key"] == spec["path_key"]
-                    ]
-                )
                 if visible is not None:
                     history = node_visibility.history(history)
                 series.append(
@@ -287,4 +276,9 @@ async def view(monitor, body, now, authorize=None):
             configuration=selected,
         )
 
+    if body.get("range", 900) >= 86400:
+        # Queue before opening a SQLite snapshot. Concurrent readers reuse the
+        # first reader's buckets while each still gets its own authorization.
+        async with monitor.history_lock:
+            return await monitor.hub.database(read, readonly=True)
     return await monitor.hub.database(read, readonly=True)

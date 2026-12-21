@@ -15,7 +15,7 @@ class QualityTests(Fixture, unittest.TestCase):
         spec = dict(scope='topologies', owner_id=1, topology_id=1, section='x', protocol='icmp-echo-v1',
                     path_key='path', path_label='test', reason=('unknown', 'offline'))
         probe_store.bind(self.db, [spec], start)
-        rows = probe_store.link_rows(self.db, spec, start, now, bucket=q.HISTORY_STEPS[q.RETENTION])
+        rows = list(probe_store.link_rows(self.db, spec, start, now, bucket=q.HISTORY_STEPS[q.RETENTION]))
         self.assertLess(len(rows), 340)
         self.assertEqual(sum(r['count'] for r in rows), q.RETENTION // q.INTERVAL + 1)
         history = q.summarize(rows, q.RETENTION, now)
@@ -26,6 +26,34 @@ class QualityTests(Fixture, unittest.TestCase):
         history = q.summarize(rows + [dict(slot=now+10, status='ok', rtt=23, error='', resolved_ip='192.0.2.1', path_key='path')], q.RETENTION, now+10)
         self.assertFalse(history['points'][-1]['connect'])
         self.assertEqual(history['points'][-1]['mean'], 23)
+
+    def test_week_reuses_closed_buckets_without_sharing_redactions_or_losing_the_moving_edges(self):
+        import node_visibility
+        from unittest.mock import patch
+        a, b = self.node("入口"), self.node("中转")
+        self.ready(a, b)
+        self.save(self.graph([a, b]))
+        self.settle()
+        monitor = self.monitor()
+        _, tasks = monitor.bind(self.db, 0)
+        key, specs = next(iter(tasks.items()))
+        spec = specs[0]
+        now = q.RETENTION + 1795
+        with self.db:
+            for slot in (1790, 1800, 1810, 3590, 3600, 3610, 7000, now):
+                probe_store.record(self.db, key, slot, "ok", 10, resolved_ip="192.0.2.7")
+        original = q.link_history(self.db, monitor, spec, q.RETENTION, now)
+        node_visibility.history(original)
+        with self.db:
+            probe_store.record(self.db, key, now + 10, "ok", 20, resolved_ip="192.0.2.7")
+        with patch.object(probe_store, "link_rows", wraps=probe_store.link_rows) as read:
+            hot = q.link_history(self.db, monitor, spec, q.RETENTION, now + 10)
+        self.assertLess(sum(call.args[3] - call.args[2] for call in read.call_args_list), 3 * 1800)
+        cold = q.link_history(self.db, self.monitor(), spec, q.RETENTION, now + 10)
+        self.assertEqual(hot, cold)
+        self.assertEqual(hot["latest"]["rtt"], 20)
+        self.assertEqual(hot["summary"]["mean"], 15)
+        self.assertEqual(sum(p["samples"] for p in hot["points"]), 7)
 
     def test_quality_labels_show_current_tags_and_effective_target_address(self):
         a, b = self.node('入口'), self.node('中转')
@@ -93,7 +121,7 @@ class QualityTests(Fixture, unittest.TestCase):
                     self.db, key, 1001, "ok", 21, resolved_ip="192.0.2.1", epoch="test"
                 )
         spec = next(s for s in demands if s["protocol"] == "tcp-connect-v1" and s["source"] == b)
-        history = probe_store.link_rows(self.db, spec, 900, 1100)
+        history = list(probe_store.link_rows(self.db, spec, 900, 1100))
         self.assertEqual(len(history), 1)
         self.assertEqual(history[0]["rtt"], 21)
         _, again = monitor.bind(self.db, 1100)
@@ -126,5 +154,5 @@ class QualityTests(Fixture, unittest.TestCase):
             probe_store.record(self.db, key, 2, "ok", 10)
             probe_store.record(self.db, key, q.RETENTION + 3, "ok", 20)
             probe_store.cleanup(self.db, 3)
-        rows = probe_store.link_rows(self.db, spec, 0, q.RETENTION + 4)
+        rows = list(probe_store.link_rows(self.db, spec, 0, q.RETENTION + 4))
         self.assertEqual([r["rtt"] for r in rows], [20])

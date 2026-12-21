@@ -383,43 +383,57 @@ func (q *qualityMonitor) run() {
 
 func (q *qualityMonitor) probeWithAgent(a *Agent, body M) {
 	var selected []routeProfile
-	if key, _ := body["source_route"].(string); key != "" {
-		if a != nil {
-			for _, r := range a.config.Rules {
-				if r.Route != "" {
-					route, _ := parseRoute(r.Route)
-					if route.Out.enabled() && route.Out.key() == key {
-						selected = []routeProfile{route.Out}
-						break
-					}
-				}
+	key, _ := body["source_route"].(string)
+	id := int64(number(body["rule_id"]))
+	// A TCP diagnosis must match the installed next hop and its own egress.
+	// Pair probes have no rule ID and may use a configured kernel egress.
+	matched := false
+	if a != nil && readText(a.path("paused")) == "" {
+		for _, r := range a.config.Rules {
+			if id != 0 && (r.ID != id || r.Host != body["host"] || r.TargetPort != int(number(body["port"]))) {
+				continue
 			}
+			route, _ := parseRoute(r.Route)
+			if key != "" {
+				if !route.Out.enabled() || route.Out.key() != key {
+					continue
+				}
+				selected = []routeProfile{route.Out}
+			}
+			if id != 0 && net.ParseIP(r.IP) != nil {
+				body["host"] = r.IP
+			}
+			matched = true
+			break
 		}
-		if len(selected) == 0 {
-			_ = q.send(M{"type": "quality_result", "id": body["id"], "status": "error", "error": "探测出口与已安装规则不一致"})
-			return
-		}
-	}
-	// Bind route probes to an installed rule before starting asynchronous I/O.
-	// The caller provides an immutable configuration snapshot.
-	if id := int64(number(body["rule_id"])); id != 0 {
-		valid := false
-		if a != nil && readText(a.path("paused")) == "" {
-			for _, rule := range a.config.Rules {
-				if rule.ID == id && rule.Host == body["host"] && rule.TargetPort == int(number(body["port"])) {
-					valid = true
-					if net.ParseIP(rule.IP) != nil {
-						body["host"] = rule.IP
-					}
+		if !matched && id != 0 && body["protocol"] == "tcp-connect-v1" {
+			for _, r := range a.config.Users {
+				if r.ID != id || r.Host != body["host"] || r.TargetPort != int(number(body["port"])) {
+					continue
+				}
+				s, err := parseTunnel(a.config.Tunnel)
+				if err != nil || net.ParseIP(r.IP) == nil {
 					break
 				}
+				if out := s.egress(); out.enabled() {
+					if out.key() != key {
+						break
+					}
+					selected = []routeProfile{out}
+				} else if key != "" {
+					break
+				}
+				body["host"] = r.IP
+				matched = true
+				break
 			}
 		}
-		if !valid {
-			_ = q.send(M{"type": "quality_result", "id": body["id"], "status": "error", "error": "探测路径与已安装规则不一致"})
-			return
-		}
-	} else if body["protocol"] == "tcp-connect-v1" {
+	}
+	if !matched && (id != 0 || key != "") {
+		_ = q.send(M{"type": "quality_result", "id": body["id"], "status": "error", "error": "探测路径或出口与已安装规则不一致"})
+		return
+	}
+	if id == 0 && body["protocol"] == "tcp-connect-v1" {
 		return
 	}
 	// Probes are paced one per second; network jitter or a busy control loop

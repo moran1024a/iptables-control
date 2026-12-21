@@ -1,6 +1,7 @@
 """One scheduler for pair and full-path probes, independent of their UI consumers."""
 
 import asyncio
+from collections import OrderedDict
 import logging
 import math
 import secrets
@@ -24,6 +25,8 @@ class Monitor:
         self.cleanup_at = 0
         self.streams = {}
         self.last_tick = None
+        self.history_cache = OrderedDict()
+        self.history_lock = asyncio.Lock()
 
     async def view(self, body, authorize=None):
         return await q.view(self, body, authorize)

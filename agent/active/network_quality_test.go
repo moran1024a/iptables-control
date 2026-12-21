@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -196,4 +197,37 @@ func TestQualitySocketYieldsToForwarding(t *testing.T) {
 		t.Fatal(err)
 	}
 	rebound.Close()
+}
+
+func TestDiagnosisMatchesInstalledTunnelUser(t *testing.T) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	port := l.Addr().(*net.TCPAddr).Port
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	results := make(chan M, 2)
+	q := newQualityMonitor(ctx, func(m M) error { results <- m; return nil })
+	c := vectorConfig(t)
+	c.Tunnel = strings.Replace(c.Tunnel, `"egress":{"device":"eth0","gateway":"192.0.2.1","local":"192.0.2.200"}`, `"egress":null`, 1)
+	c.Users[0].IP, c.Users[0].TargetPort = "127.0.0.1", port
+	a := &Agent{root: t.TempDir(), config: c}
+	probe := func(key string, expected string) {
+		t.Helper()
+		q.probeWithAgent(a, M{"id": "check", "rule_id": 5, "protocol": "tcp-connect-v1", "host": c.Users[0].Host, "port": port, "source_route": key})
+		select {
+		case r := <-results:
+			if r["status"] != expected {
+				t.Fatal(r)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no diagnosis result")
+		}
+	}
+	probe("192.0.2.99,eth0,-", "error")
+	probe("", "ok")
+	a.config.Tunnel = vectorConfig(t).Tunnel
+	probe("", "error")
 }

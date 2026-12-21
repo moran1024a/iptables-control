@@ -88,9 +88,11 @@ def unique_pairs(pairs):
     return out
 
 
-def parse(uri):
-    if not isinstance(uri, str) or not 1 <= len(uri.strip()) <= 8192:
-        raise ValueError("请粘贴一条节点分享链接（最多 8192 字符）")
+def parse(uri, *, generated=False):
+    # Internal links can contain percent-encoded XHTTP headers and a new display name.
+    limit = 262144 if generated else 8192
+    if not isinstance(uri, str) or not 1 <= len(uri.strip()) <= limit:
+        raise ValueError(f"请粘贴一条节点分享链接（最多 {limit} 字符）")
     uri = uri.strip()
     clean(uri)
     if re.search(r"%(?![0-9a-fA-F]{2})", uri):
@@ -229,6 +231,13 @@ def pin(value):
     if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
         raise ValueError("无效的证书 SHA256")
     return value
+
+
+def certificate_pins(value):
+    pins = list(dict.fromkeys(pin(v) for v in value.split(",") if v.strip()))
+    if not pins:
+        raise ValueError("无效的证书 SHA256")
+    return pins
 
 
 def tls_options(out, q, node, enabled, fingerprint=True):
@@ -449,10 +458,12 @@ def mihomo(node, name):
             # spiderX only shapes what the client fetches after a failed Reality check; Mihomo has none.
             out.setdefault("client-fingerprint", "chrome")
         elif security == "tls" and q.get("pcs"):
-            # Xray pins any of several certificates; Mihomo pins one, so several are left to the CA check.
-            pins = [pin(v) for v in q["pcs"].split(",") if v.strip()]
-            if len(pins) == 1:
-                out["fingerprint"] = pins[0]
+            pins = certificate_pins(q["pcs"])
+            if len(pins) != 1:
+                raise ValueError("Mihomo 仅支持一个证书指纹，无法保留多个指纹")
+            out["fingerprint"] = pins[0]
+            # Do not combine a pinned certificate with a bypass flag.
+            out.pop("skip-cert-verify", None)
         stream_options(out, q)
         return out
     if protocol in ("socks5", "http"):

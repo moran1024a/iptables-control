@@ -158,7 +158,17 @@ try {
   step = 'quality';
   await go(`#/routes/${linkId}/quality`);
   await page.getByRole('heading', { name: /网络质量/ }).waitFor();
-  await page.getByRole('tab', { name: '1 小时' }).click();
+  let weekRequests = 0;
+  const countWeek = (req) => {
+    if (req.url().endsWith('/api/quality') && req.postDataJSON()?.range === 604800) weekRequests++;
+  };
+  page.on('request', countWeek);
+  await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/api/quality') && r.request().postDataJSON()?.range === 604800 && r.ok()),
+    page.getByRole('tab', { name: '7 天' }).click(),
+  ]);
+  page.off('request', countWeek);
+  assert(weekRequests === 1, 'a single range change must fetch the week exactly once');
 
   step = 'configs';
   await go('#/configs');

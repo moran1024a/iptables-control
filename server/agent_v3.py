@@ -141,6 +141,8 @@ def acknowledge(conn, node, data, source="auto"):
     ):
         raise errors.UserError("无效的保留端口")
     result = node_sync.sync(conn, node, payload, "")
+    if result.get("result") in ("confirmed", "failed") and "tunnel" in data:
+        tunnels.record_status(conn, node["id"], data["tunnel"])
     if result.get("result") == "confirmed":
         for port in held:
             conn.execute("INSERT OR IGNORE INTO retired_ports VALUES (?,?)", (node["id"], port))

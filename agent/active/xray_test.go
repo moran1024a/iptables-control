@@ -87,7 +87,7 @@ func TestRenderXray(t *testing.T) {
 	c := vectorConfig(t)
 	c.Users[0].IP = "192.0.2.10"
 	s, _ := parseTunnel(c.Tunnel)
-	data, err := renderXray(s, c.Users, 23456, "-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----\n", "K")
+	data, err := renderXray(s, c.Users, "/run/ictl.sock", "-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----\n", "K")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestRenderXray(t *testing.T) {
 		in.Settings.Clients[0]["id"] != "f50d6d78-de81-44b4-90c2-66b1b1e92024" || in.Settings.Clients[0]["email"] != "r5" {
 		t.Fatalf("inbound %+v", in)
 	}
-	if in.Stream["network"] != "ws" || in.Stream["security"] != "tls" || doc.API["listen"] != "127.0.0.1:23456" {
+	if in.Stream["network"] != "ws" || in.Stream["security"] != "tls" || doc.API["listen"] != "/run/ictl.sock,0600" {
 		t.Fatalf("stream %+v api %+v", in.Stream, doc.API)
 	}
 	if doc.Outbounds[0]["protocol"] != "blackhole" || len(doc.Outbounds) != 2 {
@@ -148,7 +148,7 @@ func TestXHTTPTunnel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := renderXray(s, c.Users, 23456, "C", "K")
+	data, err := renderXray(s, c.Users, "/run/ictl.sock", "C", "K")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +177,40 @@ func TestXHTTPTunnel(t *testing.T) {
 	} {
 		if _, err := parseTunnel(bad); err == nil {
 			t.Fatal("accepted", bad)
+		}
+	}
+}
+
+func TestXrayStatsDuringUpgrade(t *testing.T) {
+	a := &Agent{root: t.TempDir()}
+	if err := os.MkdirAll(a.path("xray"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(a.path("xray/"+name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("binary", "/old/xray")
+	write("api-port", "30555\n")
+	oldRun, oldCtl := xrayRun, systemctl
+	t.Cleanup(func() { xrayRun, systemctl = oldRun, oldCtl })
+	systemctl = func(...string) ([]byte, error) { return []byte(strings.Repeat("a", 32)), nil }
+	for _, listen := range []string{"127.0.0.1:30555", "127.0.0.1:30556", a.apiSocket() + ",0600"} {
+		write("config.json", "{\"api\":{\"listen\":\""+listen+"\"}}")
+		want := a.apiServer()
+		if listen == "127.0.0.1:30555" {
+			want = "--server=" + listen
+		}
+		xrayRun = func(_ context.Context, _ string, _ []byte, args ...string) ([]byte, error) {
+			if args[1] != "statsquery" || args[2] != want {
+				t.Fatal(args, want)
+			}
+			return []byte("{}"), nil
+		}
+		if _, _, state := a.xrayStatsFor(context.Background()); state != "read" {
+			t.Fatal(state)
 		}
 	}
 }
@@ -429,5 +463,85 @@ func TestXrayUsageOutlivesTheKernelTable(t *testing.T) {
 	}
 	if !a.usage["5/tcp/a"].Active || a.usage["3/tcp/b"].Active {
 		t.Fatal("only kernel counters are lost with the table", a.usage["5/tcp/a"], a.usage["3/tcp/b"])
+	}
+}
+
+func TestTunnelRestartRollbackAndStopFailure(t *testing.T) {
+	fake := &xrayFake{}
+	fake.install(t)
+	c := vectorConfig(t)
+	c.Users[0].IP = "192.0.2.10"
+	a := &Agent{root: t.TempDir(), config: c}
+	installXray(t, a, c.Tunnel)
+	if err := a.applyTunnel(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	old := readText(a.path("xray/config.json"))
+	ctl := systemctl
+	failNext := "restart"
+	systemctl = func(args ...string) ([]byte, error) {
+		if args[0] == failNext {
+			failNext = ""
+			return nil, fmt.Errorf("test failure")
+		}
+		return ctl(args...)
+	}
+	a.config.Tunnel = strings.Replace(c.Tunnel, "10050", "10060", 1)
+	err := a.applyTunnel(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "已恢复原隧道") || !fake.active ||
+		a.tunnel.State != "error" || readText(a.path("xray/config.json")) != old {
+		t.Fatalf("missing rollback: %v %+v", err, a.tunnel)
+	}
+	if _, err := os.Stat(a.path("xray/pending")); !os.IsNotExist(err) {
+		t.Fatal("rollback left an unfinished apply", err)
+	}
+	failNext = "disable"
+	if err := a.removeTunnel(); err == nil || !fake.active || readText(a.path("xray/config.json")) != old {
+		t.Fatal("failed stop must preserve state", err)
+	}
+	// A failed restart with a revoked user must never restore the old credential.
+	a.config.Users = nil
+	failNext = "restart"
+	if err := a.applyTunnel(context.Background()); err != nil || fake.active || a.tunnel.State != "error" {
+		t.Fatal("restored a revoked user", err, a.tunnel)
+	}
+}
+
+func TestTunnelOnlyPortConflicts(t *testing.T) {
+	a := fakeAppliedAgent(t)
+	c := Config{Tunnel: vectorConfig(t).Tunnel}
+	if !strings.Contains(string(a.projection(c)), "0 tcp 10050 ") {
+		t.Fatal("missing ipt.sh reservation")
+	}
+	for _, proto := range []string{"udp", "tcp", "both"} {
+		if err := os.WriteFile(a.path("peer.conf"), []byte("10050 host 443 "+proto+" name\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := a.prepareNFT(c)
+		if (err == nil) != (proto == "udp") || err != nil && !strings.Contains(err.Error(), "ipt.sh") {
+			t.Fatalf("saved %s: %v", proto, err)
+		}
+	}
+	if err := os.Remove(a.path("peer.conf")); err != nil {
+		t.Fatal(err)
+	}
+	doc := M{"nftables": []any{
+		obj("chain", M{"family": "ip", "table": "foreign", "name": "pre", "type": "nat", "hook": "prerouting"}),
+		obj("rule", M{"family": "ip", "table": "foreign", "chain": "pre", "expr": []any{match(payload("tcp", "dport"), 10050), obj("dnat", M{"addr": "192.0.2.9"})}}),
+	}}
+	if err := a.checkConflictsWith(c, doc); err == nil || !strings.Contains(err.Error(), "nft") {
+		t.Fatal("missed foreign DNAT", err)
+	}
+	ctl := systemctl
+	t.Cleanup(func() { systemctl = ctl })
+	systemctl = func(args ...string) ([]byte, error) { return []byte("293\n"), nil }
+	for _, pid := range []string{"293", "1293"} {
+		script := "#!/bin/sh\necho 'LISTEN 0 128 *:10050 *:* users:((xray,pid=" + pid + ",fd=5))'\n"
+		if err := os.WriteFile(a.path("ss"), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.checkConflictsWith(c, M{}); (err == nil) != (pid == "293") {
+			t.Fatal("listener ownership", pid, err)
+		}
 	}
 }

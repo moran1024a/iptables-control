@@ -43,21 +43,23 @@ async function api<T = unknown>(
     init.body = JSON.stringify(body ?? {});
   }
   let response: Response;
+  let data: Record<string, unknown> = {};
   try {
     response = await fetch('api/' + path, init);
+    // Fetch resolves at the headers. Keep cancellation active for the body too.
+    try {
+      data = await response.json();
+    } catch (err) {
+      if (controller.signal.aborted) throw err;
+      if (response.ok) throw new ApiError(0, { error: '服务端响应异常，请刷新核对操作结果' });
+    }
   } catch (err) {
     if (timedOut) throw new ApiError(0, { error: '请求超时，请刷新核对操作结果后再重试' });
-    if (controller.signal.aborted) throw err;
+    if (controller.signal.aborted || err instanceof ApiError) throw err;
     throw new ApiError(0, { error: '无法连接服务端' });
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', abort);
-  }
-  let data: Record<string, unknown> = {};
-  try {
-    data = await response.json();
-  } catch {
-    if (response.ok) throw new ApiError(0, { error: '服务端响应异常，请刷新核对操作结果' });
   }
   if (response.ok) return data as T;
   if (!options.quiet) {

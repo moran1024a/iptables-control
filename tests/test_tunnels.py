@@ -10,6 +10,8 @@ import errors
 import forwarding
 import proxy_formats
 import tunnels
+import subscriptions
+from test_imports import enc_uri
 
 
 # A self-signed pair, and a key that belongs to no certificate here.
@@ -320,6 +322,62 @@ class TunnelTests(Fixture, unittest.TestCase):
         self.assertEqual(self.call("api_node_tunnel_delete", {}, self.a), {"enabled": False})
         node = database.get_node(self.db, self.a)
         self.assertFalse(any(line.startswith("tunnel ") for line in forwarding.node_rules(self.db, node)))
+
+    def test_export_waits_for_confirmed_credentials_and_running_listener(self):
+        self.enable()
+        self.running()
+        self.save(self.tunnel_graph(self.ss_target()))
+        self.settle()
+        def view():
+            return self.call("api_configs")["configs"][0]
+        old = view()["connection"]["uri"]
+        self.call("api_node_tunnel_rotate", {}, self.a)
+        self.assertIsNone(view()["connection"])
+        self.assertTrue(subscriptions.catalog(self.db)[0][0]["error"])
+        self.ack(self.a)
+        self.assertNotEqual(view()["connection"]["uri"], old)
+        self.enable(path="/newpath")
+        self.ack(self.a)
+        self.assertIsNone(view()["connection"])
+        self.running()
+        self.assertEqual(view()["state"], "active")
+        with self.db:
+            spec = tunnels.node_spec(self.db, database.get_node(self.db, self.a))
+            tunnels.record_status(self.db, self.a, dict(state="error", spec=tunnels.digest(spec), error="test"))
+        self.assertEqual(view()["state"], "error")
+        self.assertIsNone(view()["connection"])
+
+    def test_xhttp_counts_header_bytes_and_exports_long_generated_links(self):
+        self.capable(self.a, tunnels.XHTTP_CAPABILITY)
+        headers = {"X-Test-" + str(i): "测" * 1000 for i in range(4)}
+        with self.assertRaisesRegex(errors.UserError, "请求头"):
+            self.enable(protocol="vless", transport="xhttp", xhttp=dict(headers=headers))
+        self.enable(protocol="vless", transport="xhttp", xhttp=dict(headers=headers, serverMaxHeaderBytes=32768))
+        self.running()
+        self.save(self.tunnel_graph(self.ss_target()))
+        self.settle()
+        item = subscriptions.catalog(self.db)[0][0]
+        self.assertEqual((item["clash_error"], item["error"]), ("", ""))
+        self.assertGreater(len(item["node"]["uri"]), 8192)
+        self.assertEqual(proxy_formats.mihomo(item["node"], "x")["xhttp-opts"]["headers"], headers)
+
+    def test_xray_keeps_pins_and_early_data_or_reports_unsupported_options(self):
+        def outbound(uri):
+            target = self.call("api_target_save", dict(uri=uri))["id"]
+            return tunnels.outbound(database.get_target(self.db, target))
+        pins = "ab" * 32 + "," + "cd" * 32
+        base = enc_uri().split("&security=")[0] + "&security=tls&type=ws&path=%2Fw%3Fa%3Db&ed=2048"
+        stream = outbound(base + "&pcs=" + pins)["streamSettings"]
+        self.assertEqual(stream["tlsSettings"]["pinnedPeerCertSha256"], pins)
+        self.assertEqual(stream["wsSettings"]["path"], "/w?a=b&ed=2048")
+        duplicate = base.replace("%3Db", "%3Db%26ed%3D2048")
+        self.assertEqual(outbound(duplicate)["streamSettings"]["wsSettings"]["path"], "/w?a=b&ed=2048")
+        with self.assertRaisesRegex(errors.UserError, "Early Data"):
+            outbound(duplicate.replace("&ed=2048", "&ed=1024"))
+        with self.assertRaisesRegex(errors.UserError, "Early Data"):
+            outbound(base + "&eh=X-Custom")
+        with self.assertRaisesRegex(errors.UserError, "UOT"):
+            outbound(ss_uri().split("#")[0] + "?uot=1")
 
     def test_endpoint_target_and_sub_accounts_are_refused(self):
         self.enable()

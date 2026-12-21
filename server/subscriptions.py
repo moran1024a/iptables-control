@@ -27,7 +27,7 @@ def catalog(c, account_id=None):
         error = '配置尚未生效' if not connection else '仅有地址和端口，缺少代理协议' if connection['protocol'] == 'endpoint' else ''
         if not error:
             try:
-                row['node'] = proxy_formats.parse(connection['uri'])
+                row['node'] = proxy_formats.parse(connection['uri'], generated=item['source'] == 'topology')
             except ValueError as exc:
                 error = str(exc)
         if error:

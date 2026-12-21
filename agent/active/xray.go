@@ -211,7 +211,7 @@ func pemLines(text string) []string {
 
 // renderXray builds the whole Xray configuration. Users with no rule go to the
 // blackhole, so a half-applied user never reaches another user's target.
-func renderXray(s *tunnelSpec, users []Rule, apiPort int, cert, key string) ([]byte, error) {
+func renderXray(s *tunnelSpec, users []Rule, apiPath, cert, key string) ([]byte, error) {
 	clients := []any{}
 	outbounds := []any{M{"tag": "block", "protocol": "blackhole"}}
 	rules := []any{}
@@ -234,7 +234,7 @@ func renderXray(s *tunnelSpec, users []Rule, apiPort int, cert, key string) ([]b
 		"settings": inboundSettings(s, clients), "streamSettings": stream(s, cert, key)}
 	return json.MarshalIndent(M{
 		"log":       M{"loglevel": "warning"},
-		"api":       M{"tag": "api", "listen": fmt.Sprintf("127.0.0.1:%d", apiPort), "services": []string{"HandlerService", "StatsService", "RoutingService"}},
+		"api":       M{"tag": "api", "listen": apiPath + ",0600", "services": []string{"HandlerService", "StatsService", "RoutingService"}},
 		"stats":     M{},
 		"policy":    M{"levels": M{"0": M{"statsUserUplink": true, "statsUserDownlink": true}}},
 		"inbounds":  []any{inbound},
@@ -491,6 +491,9 @@ CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
 ProtectSystem=strict
+RuntimeDirectory=ictl-xray
+RuntimeDirectoryMode=0700
+UMask=0077
 ProtectHome=yes
 PrivateTmp=yes
 LimitNOFILE=1048576
@@ -500,20 +503,16 @@ WantedBy=multi-user.target
 `)
 }
 
-// apiPort is chosen once: a free loopback port. Loopback listeners never
-// count as port conflicts for forwarding rules.
-func (a *Agent) apiPort() (int, error) {
-	if n, err := strconv.Atoi(readText(a.path("xray/api-port"))); err == nil && n > 0 && n < 65536 {
-		return n, nil
+// The API can change users and routes without authentication. Only the agent
+// and its systemd service may access this private Unix socket.
+func (a *Agent) apiSocket() string {
+	if a.root == "/var/lib/ictl" {
+		return "/run/ictl-xray/control.sock"
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, err
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	l.Close()
-	return port, atomicBytes(a.path("xray/api-port"), []byte(strconv.Itoa(port)+"\n"), 0600)
+	return a.path("xray/api/control.sock")
 }
+
+func (a *Agent) apiServer() string { return "--server=unix://" + a.apiSocket() }
 
 func xrayActive() bool {
 	out, _ := systemctl("is-active", xrayService)
@@ -548,14 +547,23 @@ func (a *Agent) xrayStatsFor(ctx context.Context) (map[int64][2]uint64, string, 
 	if bin == "" {
 		return nil, "", "absent"
 	}
-	port, err := strconv.Atoi(readText(a.path("xray/api-port")))
 	invocation := xrayInvocation()
-	if err != nil || invocation == "" {
+	if invocation == "" {
 		return nil, "", "failed"
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	out, err := xrayRun(ctx, bin, nil, "api", "statsquery", fmt.Sprintf("--server=127.0.0.1:%d", port), "-pattern", "user>>>")
+	server := a.apiServer()
+	// Collect the last counters before an rc.4 (or older) process restarts.
+	// Only read stats from a loopback address matching the installed config.
+	if port, err := strconv.Atoi(readText(a.path("xray/api-port"))); err == nil && port > 0 && port <= 65535 {
+		var installed struct{ API struct{ Listen string } }
+		data, err := os.ReadFile(a.path("xray/config.json"))
+		if err == nil && json.Unmarshal(data, &installed) == nil && installed.API.Listen == fmt.Sprintf("127.0.0.1:%d", port) {
+			server = "--server=" + installed.API.Listen
+		}
+	}
+	out, err := xrayRun(ctx, bin, nil, "api", "statsquery", server, "-pattern", "user>>>")
 	if err != nil {
 		return nil, "", "failed"
 	}
@@ -599,7 +607,7 @@ func parseStats(out []byte) (map[int64][2]uint64, bool) {
 
 // xrayAPI runs one handler command and checks its printed result, since some
 // commands exit 0 when nothing changed.
-func (a *Agent) xrayAPI(ctx context.Context, bin string, port int, want string, args []string, doc any) error {
+func (a *Agent) xrayAPI(ctx context.Context, bin, want string, args []string, doc any) error {
 	file := ""
 	if doc != nil {
 		data, err := json.Marshal(doc)
@@ -612,7 +620,7 @@ func (a *Agent) xrayAPI(ctx context.Context, bin string, port int, want string, 
 		}
 		defer os.Remove(file)
 	}
-	command := append([]string{"api", args[0], fmt.Sprintf("--server=127.0.0.1:%d", port)}, args[1:]...)
+	command := append([]string{"api", args[0], a.apiServer()}, args[1:]...)
 	if file != "" {
 		command = append(command, file)
 	}
@@ -699,7 +707,7 @@ func revoked(previous []byte, users []Rule) bool {
 // hotUpdate changes only users, outbounds and rules through the API, from the
 // running configuration to the next. Removing a user stops its new connections;
 // existing ones finish as with the kernel path.
-func (a *Agent) hotUpdate(ctx context.Context, bin string, port int, previous, data []byte) error {
+func (a *Agent) hotUpdate(ctx context.Context, bin string, previous, data []byte) error {
 	before, _, err := renderedUsers(previous)
 	if err != nil {
 		return err
@@ -718,13 +726,13 @@ func (a *Agent) hotUpdate(ctx context.Context, bin string, port int, previous, d
 			continue
 		}
 		email := fmt.Sprintf("r%d", id)
-		if err := a.xrayAPI(ctx, bin, port, "Removed 1", []string{"rmu", "-tag=entry", email}, nil); err != nil {
+		if err := a.xrayAPI(ctx, bin, "Removed 1", []string{"rmu", "-tag=entry", email}, nil); err != nil {
 			return err
 		}
-		if err := a.xrayAPI(ctx, bin, port, "", []string{"rmrules", fmt.Sprintf("u%d", id)}, nil); err != nil {
+		if err := a.xrayAPI(ctx, bin, "", []string{"rmrules", fmt.Sprintf("u%d", id)}, nil); err != nil {
 			return err
 		}
-		if err := a.xrayAPI(ctx, bin, port, "", []string{"rmo", fmt.Sprintf("o%d", id)}, nil); err != nil {
+		if err := a.xrayAPI(ctx, bin, "", []string{"rmo", fmt.Sprintf("o%d", id)}, nil); err != nil {
 			return err
 		}
 	}
@@ -735,10 +743,10 @@ func (a *Agent) hotUpdate(ctx context.Context, bin string, port int, previous, d
 		}
 		u := after[id]
 		// Outbound and rule first: the user must never reach the blackhole's neighbour.
-		if err = a.xrayAPI(ctx, bin, port, "", []string{"ado"}, M{"outbounds": []any{json.RawMessage(u.outbound)}}); err != nil {
+		if err = a.xrayAPI(ctx, bin, "", []string{"ado"}, M{"outbounds": []any{json.RawMessage(u.outbound)}}); err != nil {
 			return err
 		}
-		if err = a.xrayAPI(ctx, bin, port, "", []string{"adrules", "-append"}, M{"routing": M{"rules": []any{rule(id)}}}); err != nil {
+		if err = a.xrayAPI(ctx, bin, "", []string{"adrules", "-append"}, M{"routing": M{"rules": []any{rule(id)}}}); err != nil {
 			return err
 		}
 		one := M{}
@@ -747,7 +755,7 @@ func (a *Agent) hotUpdate(ctx context.Context, bin string, port int, previous, d
 		}
 		one["clients"] = []any{json.RawMessage(u.client)}
 		in := M{"tag": "entry", "port": inbound["port"], "protocol": inbound["protocol"], "settings": one}
-		if err = a.xrayAPI(ctx, bin, port, "Added 1", []string{"adu"}, M{"inbounds": []any{in}}); err != nil {
+		if err = a.xrayAPI(ctx, bin, "Added 1", []string{"adu"}, M{"inbounds": []any{in}}); err != nil {
 			return err
 		}
 	}
@@ -771,17 +779,19 @@ func (a *Agent) applyTunnel(ctx context.Context) error {
 	uncertain := statErr == nil
 	// halt stops a running Xray that still admits a user the server removed
 	// while the committed configuration cannot run.
-	halt := func() {
-		if (uncertain || revoked(previous, c.Users)) && xrayActive() {
-			_ = a.sample()
-			_ = atomicBytes(pendingPath, nil, 0600)
-			_, _ = systemctl("disable", "--now", xrayService)
+	halt := func() error {
+		if !uncertain && !revoked(previous, c.Users) {
+			return nil
 		}
+		_ = a.sample()
+		_ = atomicBytes(pendingPath, nil, 0600)
+		return a.stopXray()
 	}
 	fail := func(err error) error {
-		halt()
+		stopErr := halt()
+		err = errors.Join(err, stopErr)
 		a.tunnel.State, a.tunnel.Error = "error", err.Error()
-		if len(c.Users) == 0 {
+		if len(c.Users) == 0 && stopErr == nil {
 			return nil
 		}
 		return fmt.Errorf("隧道转发：%w", err)
@@ -794,7 +804,10 @@ func (a *Agent) applyTunnel(ctx context.Context) error {
 	a.tunnel.Version = s.Xray.Version
 	bin := a.xrayBinary(s)
 	if _, err := os.Stat(bin); err != nil {
-		halt()
+		if stopErr := halt(); stopErr != nil {
+			a.tunnel.State, a.tunnel.Error = "error", stopErr.Error()
+			return stopErr
+		}
 		a.startXrayInstall(s)
 		a.tunnel.State, a.tunnel.Error = "installing", ""
 		return nil
@@ -811,21 +824,20 @@ func (a *Agent) applyTunnel(ctx context.Context) error {
 		return fail(err)
 	}
 	a.tunnel.CertDomain, a.tunnel.CertExpires = name, expires
-	port, err := a.apiPort()
-	if err != nil {
-		return fail(err)
-	}
-	data, err := renderXray(s, c.Users, port, cert, key)
+	data, err := renderXray(s, c.Users, a.apiSocket(), cert, key)
 	if err != nil {
 		return fail(err)
 	}
 	systemd := a.root == "/var/lib/ictl"
 	unit := a.unit(bin)
-	unitChanged := false
+	var oldUnit []byte
 	if systemd {
-		old, _ := os.ReadFile(xrayUnitPath)
-		unitChanged = !bytes.Equal(old, unit)
+		oldUnit, err = os.ReadFile(xrayUnitPath)
+		if err != nil && !os.IsNotExist(err) {
+			return fail(err)
+		}
 	}
+	unitChanged := systemd && !bytes.Equal(oldUnit, unit)
 	active := xrayActive()
 	if !uncertain && !unitChanged && active && bytes.Equal(previous, data) {
 		a.tunnel.State, a.tunnel.Error = "running", ""
@@ -841,49 +853,90 @@ func (a *Agent) applyTunnel(ctx context.Context) error {
 	}
 	// Only the users differ: change them in place and keep every other connection.
 	hot := !uncertain && !unitChanged && active && len(previous) > 0 && sameBase(previous, data)
+	// Keep the last working files until restart succeeds. Never restore a
+	// revoked credential, an unfinished apply, or a unit with no restorable metadata.
+	oldBin := readText(a.path("xray/binary"))
+	canRestore := active && !uncertain && oldBin != "" && len(previous) > 0 &&
+		(!systemd || len(oldUnit) > 0) && !revoked(previous, c.Users)
 	// From here the running Xray may differ from config.json until the end.
 	if err = atomicBytes(pendingPath, nil, 0600); err != nil {
 		return fail(err)
 	}
-	if unitChanged {
-		if err = atomicBytes(xrayUnitPath, unit, 0644); err != nil {
-			return fail(err)
-		}
-	}
-	if systemd && (unitChanged || uncertain) {
-		if _, err = systemctl("daemon-reload"); err != nil {
-			return fail(err)
-		}
-		if _, err = systemctl("enable", xrayService); err != nil {
-			return fail(err)
-		}
-	}
-	if err = atomicBytes(path, data, 0600); err != nil {
-		return fail(err)
-	}
-	if err = atomicBytesChanged(a.path("xray/binary"), []byte(bin+"\n"), 0600); err != nil {
-		return fail(err)
-	}
-	// Record Xray's counters before users change or a restart clears them.
+	// Take the last sample with the old binary before replacing its metadata.
 	_ = a.sample()
 	uncertain = true
-	if hot && a.hotUpdate(ctx, bin, port, previous, data) != nil {
-		hot = false
+	apply := func() error {
+		if unitChanged {
+			if err := atomicBytes(xrayUnitPath, unit, 0644); err != nil {
+				return err
+			}
+		}
+		if systemd && (unitChanged || statErr == nil) {
+			if _, err := systemctl("daemon-reload"); err != nil {
+				return err
+			}
+			if _, err := systemctl("enable", xrayService); err != nil {
+				return err
+			}
+		}
+		if err := atomicBytes(path, data, 0600); err != nil {
+			return err
+		}
+		if err := atomicBytesChanged(a.path("xray/binary"), []byte(bin+"\n"), 0600); err != nil {
+			return err
+		}
+		if hot && a.hotUpdate(ctx, bin, previous, data) == nil {
+			return nil
+		}
+		return a.restartXray(ctx)
 	}
-	if !hot {
-		if _, err = systemctl("restart", xrayService); err != nil {
-			return fail(err)
+	if err := apply(); err != nil {
+		if canRestore {
+			if restoreErr := a.restoreXray(previous, oldBin, oldUnit, unitChanged); restoreErr == nil {
+				uncertain = false
+				return fail(errors.Join(fmt.Errorf("%w，已恢复原隧道", err), removeIfExists(pendingPath)))
+			} else {
+				err = errors.Join(err, fmt.Errorf("恢复原隧道失败：%w", restoreErr))
+			}
 		}
-		if !waitXray(ctx) {
-			return fail(errors.New(xrayFailure()))
-		}
-		a.pruneXray(s)
+		return fail(err)
 	}
 	if err = removeIfExists(pendingPath); err != nil {
 		return fail(err)
 	}
+	_ = removeIfExists(a.path("xray/api-port"))
+	a.pruneXray(s)
 	a.tunnel.State, a.tunnel.Error = "running", ""
 	return nil
+}
+
+func (a *Agent) restartXray(ctx context.Context) error {
+	if _, err := systemctl("restart", xrayService); err != nil {
+		return err
+	}
+	if !waitXray(ctx) {
+		return errors.New(xrayFailure())
+	}
+	return nil
+}
+
+func (a *Agent) restoreXray(previous []byte, bin string, unit []byte, unitChanged bool) error {
+	if err := atomicBytes(a.path("xray/config.json"), previous, 0600); err != nil {
+		return err
+	}
+	if err := atomicBytes(a.path("xray/binary"), []byte(bin+"\n"), 0600); err != nil {
+		return err
+	}
+	if unitChanged {
+		if err := atomicBytes(xrayUnitPath, unit, 0644); err != nil {
+			return err
+		}
+		if _, err := systemctl("daemon-reload"); err != nil {
+			return err
+		}
+	}
+	// A cancelled apply must not cancel recovery.
+	return a.restartXray(context.Background())
 }
 
 // pruneXray removes earlier versions' binaries once the current one runs.
@@ -984,9 +1037,23 @@ func (a *Agent) startXrayInstall(s *tunnelSpec) {
 	}()
 }
 
+func (a *Agent) stopXray() error {
+	if a.root == "/var/lib/ictl" {
+		if _, err := os.Stat(xrayUnitPath); os.IsNotExist(err) && !xrayActive() {
+			return nil // A download that never installed a unit.
+		}
+	}
+	if _, err := systemctl("disable", "--now", xrayService); err != nil {
+		return fmt.Errorf("停止 Xray 失败：%w", err)
+	}
+	if xrayActive() {
+		return errors.New("Xray 仍在运行，已保留服务和配置")
+	}
+	return nil
+}
+
 // removeTunnel stops Xray and removes it with its unit and state.
 func (a *Agent) removeTunnel() error {
-	a.tunnel = tunnelState{}
 	_, statErr := os.Stat(a.path("xray"))
 	installed := statErr == nil
 	if a.root == "/var/lib/ictl" {
@@ -999,12 +1066,18 @@ func (a *Agent) removeTunnel() error {
 	}
 	// Record the final counters before Xray stops and clears them.
 	_ = a.sample()
-	_, _ = systemctl("disable", "--now", xrayService)
+	if err := a.stopXray(); err != nil {
+		a.tunnel.State, a.tunnel.Error = "error", err.Error()
+		return err
+	}
 	if a.root == "/var/lib/ictl" {
 		if err := removeIfExists(xrayUnitPath); err != nil {
 			return err
 		}
-		_, _ = systemctl("daemon-reload")
+		if _, err := systemctl("daemon-reload"); err != nil {
+			return err
+		}
 	}
+	a.tunnel = tunnelState{}
 	return os.RemoveAll(a.path("xray"))
 }

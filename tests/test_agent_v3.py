@@ -482,7 +482,7 @@ class TransportTests(Fixture, unittest.IsolatedAsyncioTestCase):
         def link_rows(_conn, spec, *_args, **_kwargs):
             return [dict(sample, path_key=spec["path_key"])]
         with patch("probe_store.pair_rows", return_value=[dict(sample)]), patch("probe_store.link_rows", side_effect=link_rows):
-            for selection in ({}, dict(source=a, target=b), dict(source=b, target=a)):
+            for selection in ({}, dict(range=604800), dict(source=a, target=b), dict(source=b, target=a)):
                 response = await self.client.post(prefix + "quality",
                                                   json=dict(scope="topologies", id=topology_id, **selection), headers=headers)
                 self.assertEqual(response.status, 200)
@@ -491,7 +491,7 @@ class TransportTests(Fixture, unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(private_ip, payload)
                 self.assertNotIn(other_ip, payload)
                 self.assertIn("12.3", payload)
-                if selection:
+                if "source" in selection:
                     self.assertEqual(data["pair"]["port"], 0)
                     label = "source_addr" if selection["source"] == b else "target_addr"
                     self.assertEqual(data["pair"][label], "")

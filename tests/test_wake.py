@@ -67,6 +67,7 @@ class WakeTests(Fixture, unittest.TestCase):
         self.assertEqual(texts, ['已安排远程唤醒，30 秒内等待同步确认', '发起立即同步'])
         # The node confirms the same rules, and the wake-up completes.
         operation = self.begin_wake(nid)
+        self.assertEqual(self.call('api_node_sync', {}, nid), result)
         self.assertEqual(self.ack(nid, operation, source='wake'), 'confirmed')
         node = database.get_node(self.db, nid)
         self.assertEqual(wake.summary(self.db, node)['state'], 'confirmed')
@@ -77,6 +78,16 @@ class WakeTests(Fixture, unittest.TestCase):
                     self.db.execute(change, (nid,))
                 with self.assertRaises(errors.UserError):
                     self.call('api_node_sync', {}, nid)
+
+    def test_sync_now_does_not_supersede_a_manual_apply(self):
+        nid, _ = self.setup_passive()
+        self.enable(nid)
+        with self.db:
+            self.db.execute("UPDATE wake_jobs SET state='timeout' WHERE node_id=?", (nid,))
+        manual = self.report(nid)
+        with self.assertRaisesRegex(errors.UserError, '手动同步'):
+            self.call('api_node_sync', {}, nid)
+        self.assertEqual(self.ack(nid, manual), 'confirmed')
 
     def test_default_off_and_explicit_port_reservation(self):
         nid, config = self.setup_passive()

@@ -14,8 +14,7 @@ OP_TTL = 600
 def mutation_snapshot(conn):
     """Each node's identity row, owned rule keys, retired ports and tunnel, in four queries.
 
-    The execution loop takes this once per configuration every second, so it must not
-    query per node."""
+    The execution loop compares two snapshots per tick, regardless of configuration count."""
     import tunnels
 
     rules, retired = {}, {}

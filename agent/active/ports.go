@@ -209,7 +209,7 @@ func socketPort(line string) (string, int) {
 	return host, n
 }
 func (a *Agent) checkConflicts(c Config) error {
-	if len(c.Rules) == 0 {
+	if len(c.Rules) == 0 && c.Tunnel == "" {
 		return nil
 	}
 	b, e := a.prepareCommand(nil, "nft", "-j", "list", "ruleset")
@@ -231,11 +231,14 @@ func (a *Agent) checkConflictsWith(c Config, native M) error {
 			a.quality = "存在 flowtable 卸载，转发计数可能不完整"
 		}
 	}
+	tunnel, _ := parseTunnel(c.Tunnel)
 	sockets := map[string]map[int]bool{}
 	for _, p := range []string{"tcp", "udp"} {
 		flag := "-lnt"
 		if p == "udp" {
 			flag = "-aun"
+		} else if tunnel != nil {
+			flag = "-lntp"
 		}
 		data, e := a.prepareCommand(nil, "ss", "-H", flag)
 		if e != nil {
@@ -250,6 +253,15 @@ func (a *Agent) checkConflictsWith(c Config, native M) error {
 			}
 			host, port := socketPort(line)
 			ip := net.ParseIP(host)
+			if tunnel != nil && p == "tcp" && port == tunnel.Port &&
+				(tunnel.Listen == "" || host == "*" || ip != nil && (ip.IsUnspecified() || ip.Equal(net.ParseIP(tunnel.Listen)))) {
+				// Ignore only the listener of our own running service during hot updates.
+				out, err := systemctl("show", "-p", "MainPID", "--value", xrayService)
+				pid, _ := strconv.Atoi(strings.TrimSpace(string(out)))
+				if err != nil || pid <= 0 || !strings.Contains(line, fmt.Sprintf("pid=%d,", pid)) {
+					return fmt.Errorf("端口冲突：tcp/%d 被本机套接字占用", port)
+				}
+			}
 			// PREROUTING forwards incoming traffic, not local loopback connections.
 			// A management tunnel bound only to loopback does not own an ingress port.
 			if ip != nil && ip.IsLoopback() {
@@ -305,13 +317,22 @@ func (a *Agent) checkConflictsWith(c Config, native M) error {
 		legacy = string(b)
 	}
 	nativeRules, legacyRules := parseNativePorts(native), parseLegacyPorts(legacy)
-	for _, r := range c.Rules {
+	checks := c.Rules
+	if tunnel != nil {
+		for _, r := range checks {
+			if r.Port == tunnel.Port && r.Protocol != "udp" {
+				return fmt.Errorf("端口冲突：tcp/%d 与隧道监听端口重叠", tunnel.Port)
+			}
+		}
+		checks = append(checks[:len(checks):len(checks)], Rule{Kind: "tunnel", Protocol: "tcp", Port: tunnel.Port})
+	}
+	for _, r := range checks {
 		for _, p := range protocols(r) {
 			key := fmt.Sprintf("%s/%d", p, r.Port)
 			if reserved[key] {
 				return fmt.Errorf("端口冲突：%s 被 ipt.sh 保存配置占用", key)
 			}
-			if sockets[p][r.Port] {
+			if sockets[p][r.Port] && r.Kind != "tunnel" {
 				return fmt.Errorf("端口冲突：%s 被本机套接字占用", key)
 			}
 			if where := nativeRules.conflict(p, r.Port); where != "" {

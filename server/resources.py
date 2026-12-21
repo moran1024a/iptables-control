@@ -370,6 +370,14 @@ class Resources:
         n = database.get_node(conn, node_id)
         if n["deleting"] or n["manual_required"] or not wake.eligible(n):
             raise errors.UserError("只有已开启远程唤醒的被动节点可以立即同步")
+        now = int(time.time())
+        job = wake.summary(conn, n)
+        if (job and job["state"] == "waiting" and job["generation"] == n["desired_generation"]
+                and now < job["started"] + wake.TIMEOUT):
+            return {"wake": job}
+        if conn.execute("SELECT 1 FROM sync_ops WHERE node_id=? AND source='manual' AND result IS NULL AND expires>=?",
+                        (node_id, now)).fetchone():
+            raise errors.UserError("节点正在手动同步，请等待确认", status=409)
         lifecycle.add_event(conn, node_id, "发起立即同步")
         node_sync.retry_nodes(conn, [node_id])
         return {"wake": wake.summary(conn, database.get_node(conn, node_id))}

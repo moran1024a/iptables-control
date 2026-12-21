@@ -4,7 +4,6 @@
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Stethoscope from '@lucide/svelte/icons/stethoscope';
   import Unlink from '@lucide/svelte/icons/unlink';
-  import { untrack } from 'svelte';
   import { ApiError, post } from '$lib/api';
   import { clock } from '$lib/format';
   import { usePoll } from '$lib/poll.svelte';
@@ -70,19 +69,9 @@
         throw err;
       }
     },
-    { interval: 10000, paused: () => missing },
+    // usePoll already tracks range and configuration on its initial fetch.
+    { get interval() { return range === 604800 ? 60000 : range === 86400 ? 30000 : 10000; }, paused: () => missing },
   );
-
-  let started = false;
-  $effect(() => {
-    void range;
-    void wanted;
-    if (!started) {
-      started = true;
-      return;
-    }
-    untrack(() => void poll.refresh());
-  });
 
   const quality = $derived(poll.data?.quality);
   const loadedRange = $derived(poll.data?.range ?? range);

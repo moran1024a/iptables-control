@@ -1,4 +1,4 @@
-from collections import defaultdict
+from itertools import chain
 import json
 import math
 import time
@@ -12,6 +12,7 @@ import agent_v3
 INTERVAL = 10
 RETENTION = 7 * 86400
 HISTORY_STEPS = {900: 10, 3600: 60, 86400: 300, RETENTION: 1800}
+CACHE_POINTS = 24000  # Bound memory even when outages split every bucket.
 PORT = 33445
 PROTOCOLS = ("udp-echo-v1", "icmp-echo-v1")
 
@@ -69,12 +70,13 @@ def stopped(nodes, pair):
 
 
 def continuous(a, b):
-    if (
-        a["status"] != "ok"
-        or b["status"] != "ok"
-        or a.get("resolved_ip", "") != b.get("resolved_ip", "")
-        or a.get("path_key") != b.get("path_key")
-    ):
+    return (a["status"] == b["status"] == "ok"
+            and a.get("resolved_ip", "") == b.get("resolved_ip", "")
+            and consecutive(a, b))
+
+
+def consecutive(a, b):
+    if a.get("path_key") != b.get("path_key"):
         return False
     if a.get("epoch") or b.get("epoch"):
         return bool(a.get("epoch") == b.get("epoch") and b.get("previous_slot") == a["slot"])
@@ -101,74 +103,124 @@ def aggregate(rows):
 def history(conn, pair_id, seconds, now):
     pair = conn.execute("SELECT * FROM quality_pairs WHERE id=?", (pair_id,)).fetchone()
     rows = probe_store.pair_rows(conn, pair, now - max(seconds, 300) - 300) if pair else []
-    return summarize(rows, seconds, now)
+    return summarize_sorted(rows, seconds, now)
 
 
 def summarize(rows, seconds, now):
+    ordered = sorted((r for r in rows if r["slot"] <= now), key=lambda r: r["slot"])
+    return summarize_sorted(ordered, seconds, now)
+
+
+def link_history(c, monitor, spec, seconds, now):
+    """Reuse closed buckets. The moving left edge and the last five minutes are always fresh."""
     step = HISTORY_STEPS[seconds]
-    rows = sorted((r for r in rows if r["slot"] <= now), key=lambda r: r["slot"])
     start = now - seconds
-    buckets = defaultdict(list)
-    for row in rows:
-        if start <= row["slot"] <= now:
-            buckets[row["slot"] // step * step].append(row)
-    points, previous_sample = [], None
-    for slot in range(start // step * step, now // step * step + 1, step):
-        samples = buckets.get(slot, [])
-        groups, group = [], []
-        for row in samples:
-            if group and not continuous(group[-1], row):
+
+    def read(lo, hi):
+        return probe_store.link_rows(c, spec, lo, hi, bucket=step)
+
+    key = (spec["topology_id"], spec["section"], spec["protocol"], seconds)
+    cache = monitor.history_cache
+    closed = {}
+    if seconds >= 86400:
+        lower = (start // step + 1) * step
+        upper = (now - 300) // step * step
+        _, old = cache.pop(key, (0, {}))
+        closed = {t: data for t, data in old.items() if lower <= t < upper}
+    if closed:
+        rows = chain(read(start, min(closed) - 1), read(max(closed) + step, now))
+    else:
+        rows = read(start, now)
+    history = summarize_sorted(rows, seconds, now, closed, spec["path_key"])
+    if seconds >= 86400:
+        cache[key] = sum(len(points) for points, _, _ in closed.values()), closed
+        while sum(size for size, _ in cache.values()) > CACHE_POINTS:
+            cache.popitem(last=False)
+    return history
+
+
+def isolated_timeout(samples, index):
+    if index <= 0 or index + 1 >= len(samples):
+        return False
+    before, lost, after = samples[index - 1:index + 2]
+    return (lost["status"] == "timeout" and before["status"] == after["status"] == "ok"
+            and before["resolved_ip"] == after["resolved_ip"]
+            and consecutive(before, lost) and consecutive(lost, after))
+
+
+def bucket_points(samples, slot, step, start):
+    groups, group = [], []
+    weekly = step == HISTORY_STEPS[RETENTION]
+    for i, row in enumerate(samples):
+        if group and not continuous(group[-1], row):
+            # One lost probe inside a continuous run is visible in the loss marker
+            # and totals. Never bridge a real outage, a route change or a restart.
+            j = i if row["status"] == "timeout" else i - 1
+            if not (weekly and isolated_timeout(samples, j)):
                 groups.append(group)
                 group = []
-            group.append(row)
-        groups.append(group)
-        # Preserve ordinary failure boundaries without unbounded SVG growth.
-        if len(groups) > 16:
-            groups = [samples]
-        for batch in groups:
-            failures = [r for r in batch if r["status"] != "ok"]
-            state = (failures or batch)[-1] if batch else None
-            broken = any(not continuous(a, b) for a, b in zip(batch, batch[1:]))
-            endpoints = {
-                (r.get("path_key"), r.get("resolved_ip", "")) for r in batch if r["status"] == "ok"
-            }
-            points.append(
-                dict(
-                    time=batch[0]["slot"] if batch else max(start, slot),
-                    end=min(batch[-1].get("last_slot", batch[-1]["slot"]) + INTERVAL * 2 if batch else slot + step, now + 1),
-                    **aggregate(batch),
-                    status=state["status"] if state else "missing",
-                    error=state["error"] if state else "",
-                    failures=sum(r.get("count", 1) for r in failures),
-                    resolved_ip=next(
-                        (r["resolved_ip"] for r in reversed(batch) if r["resolved_ip"]), ""
-                    ),
-                    first_slot=batch[0]["slot"] if batch else None,
-                    last_slot=batch[-1].get("last_slot", batch[-1]["slot"]) if batch else None,
-                    gap=bool(failures) or broken,
-                    endpoint_change=len(endpoints) > 1,
-                    connect=bool(
-                        batch and previous_sample and continuous(previous_sample, batch[0])
-                    ),
-                    path_key=batch[-1].get("path_key") if batch else None,
-                    path_label=batch[-1].get("path_label", "") if batch else "",
-                    interval=(
-                        (batch[-1]["slot"] - batch[-1]["previous_slot"])
-                        if batch and batch[-1].get("previous_slot") is not None
-                        else None
-                    ),
-                )
-            )
-            if batch:
-                previous_sample = batch[-1]
-    previous = None
-    for point in points:
-        if point["first_slot"] is not None:
-            if previous is not None:
-                previous["end"] = min(previous["end"], point["time"])
-            previous = point
-    recent = [r for r in rows if r["slot"] >= now - 300]
-    latest = dict(rows[-1], slot=rows[-1].get("last_slot", rows[-1]["slot"])) if rows else None
+        group.append(row)
+    groups.append(group)
+    collapsed = len(groups) > (4 if weekly else 16)
+    for batch in ([samples] if collapsed else groups):
+        failures = [r for r in batch if r["status"] != "ok"]
+        state = (failures or batch)[-1] if batch else None
+        endpoints = {(r.get("path_key"), r["resolved_ip"]) for r in batch if r["status"] == "ok"}
+        last = batch[-1] if batch else None
+        last_slot = last.get("last_slot", last["slot"]) if last else None
+        yield dict(
+            time=batch[0]["slot"] if batch else max(start, slot),
+            end=last_slot + INTERVAL * 2 if last else slot + step,
+            **aggregate(batch),
+            status=state["status"] if state else "missing",
+            error=state["error"] if state else "",
+            failures=sum(r.get("count", 1) for r in failures),
+            resolved_ip=next((r["resolved_ip"] for r in reversed(batch) if r["resolved_ip"]), ""),
+            first_slot=batch[0]["slot"] if batch else None, last_slot=last_slot,
+            gap=collapsed or bool(failures and len(failures) == len(batch)),
+            endpoint_change=len(endpoints) > 1, connect=False,
+            path_key=last.get("path_key") if last else None,
+            path_label=last.get("path_label", "") if last else "",
+            interval=last["slot"] - last["previous_slot"] if last and last.get("previous_slot") is not None else None,
+        )
+
+
+def summarize_sorted(rows, seconds, now, closed=None, current_path=None):
+    step, start = HISTORY_STEPS[seconds], now - seconds
+    points, recent = [], []
+    latest = previous_sample = previous = None
+    rows = iter(rows)
+    row = next(rows, None)
+    while row and row["slot"] < start:
+        latest, row = row, next(rows, None)
+    for slot in range(start // step * step, now // step * step + 1, step):
+        if closed is not None and slot in closed:
+            bucket, first, last = closed[slot]
+        else:
+            samples = []
+            while row and row["slot"] < slot + step and row["slot"] <= now:
+                if row["slot"] >= now - 300 and (current_path is None or row.get("path_key") == current_path):
+                    recent.append(row)
+                samples.append(row)
+                row = next(rows, None)
+            bucket = list(bucket_points(samples, slot, step, start))
+            first, last = (samples[0], samples[-1]) if samples else (None, None)
+            if closed is not None and seconds >= 86400 and start < slot and slot + step <= now - 300:
+                closed[slot] = bucket, first, last
+        for index, point in enumerate(bucket):
+            # Copies isolate cached aggregates from clipping and sub-account redaction.
+            point = dict(point, end=min(point["end"], now + 1))
+            if point["first_slot"] is not None:
+                if not index and previous_sample:
+                    point["connect"] = continuous(previous_sample, first)
+                if previous is not None:
+                    previous["end"] = min(previous["end"], point["time"])
+                previous = point
+            points.append(point)
+        if last:
+            previous_sample = latest = last
+    if latest:
+        latest = dict(latest, slot=latest.get("last_slot", latest["slot"]))
     return dict(points=points, step=step, summary=aggregate(recent), latest=latest)
 
 

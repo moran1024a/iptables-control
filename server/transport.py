@@ -367,6 +367,8 @@ class AgentSession:
         if data.get("ok") and result.get("result") in ("confirmed", "changed", "deleted"):
             self.latest_applied = data["generation"]
         self.hub.execution.event.set()
+        if "tunnel" in data and result.get("result") in ("confirmed", "failed"):
+            self.status["tunnel"] = data["tunnel"]
         self.status.update(
             generation=data.get("generation", 0),
             hash=data.get("hash", ""),
@@ -483,7 +485,14 @@ def create_app():
             return database.visible_address_nodes(c, session.account_id)
 
         try:
-            response = web.json_response(await hub.quality.view(json_body(request, body), authorize))
+            query = json_body(request, body)
+            result = await hub.quality.view(query, authorize)
+            if query.get("range", 900) >= 86400:
+                data = await asyncio.to_thread(json.dumps, result, ensure_ascii=False, separators=(",", ":"))
+                response = web.Response(text=data, content_type="application/json", zlib_executor_size=65536)
+                response.enable_compression()
+            else:
+                response = web.json_response(result)
         except errors.UserError as exc:
             return web.json_response({"error": str(exc), "field": exc.field}, status=exc.status)
         except (ValueError, TypeError):
