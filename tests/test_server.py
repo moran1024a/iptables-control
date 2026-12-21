@@ -27,6 +27,7 @@ import topology
 
 def strip_611_schema(c):
     """Drop tag order and the solo retry marker, as a 0.7.1-rc.1 database had them."""
+    c.execute("ALTER TABLE configurations DROP COLUMN sort")
     c.execute("ALTER TABLE tags DROP COLUMN sort")
     c.execute("ALTER TABLE configurations DROP COLUMN solo")
 

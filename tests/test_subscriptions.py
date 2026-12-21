@@ -19,6 +19,32 @@ class SubscriptionTests(Fixture, unittest.TestCase):
         ]
         return n, t, ident, c, s
 
+    def test_reordering_changes_both_exports_and_references_without_touching_node_rules(self):
+        node, target, _, first, sid = self.create()
+        second_link = self.save(self.graph([node], target))
+        self.settle()
+        second = configurations.members(self.db, second_link)[0]
+        ids = [first["id"], second["id"]]
+        self.call("api_subscription_save", dict(configuration_ids=ids), sid)
+        token = subscriptions.get(self.db, sid)["token"]
+        before = self.call("api_node_get", {}, node)
+        group = database.default_group(self.db, "topologies")
+        self.call("api_config_order", dict(groups=[dict(id=group, previous=ids, ids=ids[::-1])]))
+        self.tick()
+        after = self.call("api_node_get", {}, node)
+        self.assertEqual(before["rules"], after["rules"])
+        self.assertEqual(before["node"]["want_v"], after["node"]["want_v"])
+        self.assertEqual([r["id"] for r in after["configs"]], ids[::-1])
+        self.assertEqual([r["id"] for r in self.call("api_targets")["targets"][0]["configs"]], ids[::-1])
+        catalog = self.call("api_subscriptions")
+        self.assertEqual([r["id"] for r in catalog["configs"]], ids[::-1])
+        self.assertEqual(catalog["subscriptions"][0]["configuration_ids"], ids[::-1])
+        expected = [second["name"], first["name"]]
+        links = base64.b64decode(subscriptions.export(self.db, token, "v2ray")[0]).decode().splitlines()
+        self.assertEqual([target_config.import_uri(uri)["name"] for uri in links], expected)
+        clash = subscriptions.export(self.db, token, "clash")[0]
+        self.assertLess(clash.index(expected[0]), clash.index(expected[1]))
+
     def test_both_formats_and_custom_name_use_confirmed_entry(self):
         n, t, ident, c, s = self.create()
         self.call("api_config_rename", dict(name="personal", previous_name=c["name"]), c["id"])

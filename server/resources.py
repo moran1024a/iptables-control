@@ -234,9 +234,13 @@ class Resources:
             },
             "rules": [{k: v for k, v in r.items() if k != "spec"} for r in rules],
             "tunnel": tunnels.view(conn, n),
-            "configs": [
-                dict(id=r["configuration_id"], name=r["configuration_name"]) for r in rules
-            ],
+            # Keep the wire rules in rule ID order, sort only the panel's references.
+            "configs": [dict(r) for r in conn.execute(
+                "SELECT f.id,f.name FROM configurations f JOIN topologies t ON t.id=f.topology_id "
+                "JOIN item_groups g ON g.id=t.group_id "
+                "WHERE f.id IN (SELECT configuration_id FROM rules WHERE node_id=?) "
+                "ORDER BY g.sort,g.id,f.sort,f.id", (node_id,)
+            )] if rules else [],
             "events": [dict(e) for e in events],
         }
 
@@ -478,6 +482,12 @@ class Resources:
             raise errors.UserError("默认分组不能删除")
         kind = g["kind"]
         default = database.default_group(conn, kind, self.account_id)
+        if kind == "topologies":
+            moved = [r[0] for r in conn.execute(
+                "SELECT f.id FROM configurations f JOIN topologies t ON t.id=f.topology_id "
+                "WHERE t.group_id=? AND f.deleted=0 ORDER BY f.sort,f.id", (group_id,)
+            )]
+            configurations.append_to_group(conn, default, moved)
         base = conn.execute(f"SELECT COALESCE(MAX(sort),0) FROM {kind} WHERE group_id=?", (default,)).fetchone()[0]
         conn.execute(
             f"UPDATE {kind} SET group_id = ?, sort = sort + ? WHERE group_id = ?",
@@ -488,7 +498,11 @@ class Resources:
 
     def api_targets(self, conn, body):
         users = {}
-        for r in conn.execute("SELECT id,name,desired,applied FROM configurations"):
+        for r in conn.execute(
+            "SELECT f.id,f.name,f.desired,f.applied FROM configurations f "
+            "JOIN topologies t ON t.id=f.topology_id JOIN item_groups g ON g.id=t.group_id "
+            "WHERE g.account_id IS ? ORDER BY g.sort,g.id,f.sort,f.id", (self.account_id,)
+        ):
             docs = [json.loads(r[k]) for k in ("desired", "applied") if r[k]]
             for target_id in dict.fromkeys(d.get("plan", d).get("target") for d in docs):
                 users.setdefault(target_id, []).append(dict(id=r["id"], remark=r["name"]))
@@ -673,6 +687,10 @@ class Resources:
 
     def api_topology_action(self, conn, body, ident):
         return configurations.action(conn, body, ident, self.account_id)
+
+    def api_config_order(self, conn, body):
+        configurations.save_order(conn, body.get("groups"), self.account_id)
+        return {}
 
     def api_configs(self, conn, body):
         return configurations.configs(conn, self.account_id)

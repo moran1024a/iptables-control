@@ -62,6 +62,8 @@ def listing(c, account_id=None):
     for row in c.execute('SELECT * FROM subscriptions WHERE account_id IS ? ORDER BY id', (account_id,)):
         ids = selections(c, row['id'])
         members = selected(items, ids)
+        # The selection table stores membership only. Follow the catalog for display and export.
+        ids["configuration_ids"] = [item["id"] for item in members if item["source"] == "topology"]
         rows.append(dict(row, **ids, enabled=bool(row['enabled']), path='/sub/'+row['token'],
                          counts={fmt:sum(not x[field] for x in members)
                                  for fmt,field in (('v2ray','error'),('clash','clash_error'))}))

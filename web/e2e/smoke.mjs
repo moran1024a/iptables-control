@@ -175,6 +175,36 @@ try {
   await heading('配置').waitFor();
   await page.getByText('配置 0001').first().waitFor();
 
+  step = 'generated configuration order';
+  const sortConfigs = async () => {
+    await page.getByRole('main').getByRole('button', { name: '更多操作', exact: true }).first().click();
+    await page.getByRole('menuitem', { name: '链路配置排序' }).click();
+    await page.locator('[data-sort-item]').first().waitFor();
+  };
+  await sortConfigs();
+  const rows = page.locator('[data-sort-item]');
+  const handles = page.getByRole('button', { name: '移动此项' });
+  await handles.first().press('ArrowDown');
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  await page.getByRole('button', { name: '放弃', exact: true }).click();
+  await sortConfigs();
+  assert((await rows.first().innerText()).includes('C0001'), 'cancel restores configuration order');
+  assert(await page.getByRole('button', { name: /移动分组/ }).count() === 0, 'configuration groups are fixed');
+  const first = await handles.first().boundingBox();
+  const last = await rows.last().boundingBox();
+  await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(first.x + first.width / 2, last.y + last.height - 2);
+  await page.mouse.up();
+  const [refreshed] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/api/configs') && r.request().method() === 'GET'),
+    page.getByRole('button', { name: '完成', exact: true }).click(),
+  ]);
+  const order = (await refreshed.json()).configs.filter((c) => c.source === 'topology').map((c) => c.code);
+  assert(order.join() === 'C0002,C0003,C0001', 'drag persists order across links in the same group');
+  const choices = await (await page.request.get(server.url + 'api/subscriptions')).json();
+  assert(choices.subscriptions[0].configuration_ids.join() === '2,1', 'subscription follows configuration order');
+
   step = 'subscriptions';
   await go('#/subscriptions');
   await heading('订阅').waitFor();

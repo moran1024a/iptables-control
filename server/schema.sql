@@ -207,7 +207,7 @@ CREATE TABLE configurations (
  entry TEXT NOT NULL, target TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', desired TEXT,
  applied TEXT, state TEXT NOT NULL DEFAULT 'pending', error TEXT NOT NULL DEFAULT '',
  revision INTEGER NOT NULL DEFAULT 1, deleted INTEGER NOT NULL DEFAULT 0, failover TEXT NOT NULL DEFAULT '{}',
- solo INTEGER NOT NULL DEFAULT 0,
+ solo INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0,
  UNIQUE(topology_id,entry,target)
 );
 CREATE TABLE jobs (

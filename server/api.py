@@ -245,6 +245,7 @@ ROUTES = _routes([
     ("nodes/{id}/tunnel", {"POST": "api_node_tunnel_save", "DELETE": "api_node_tunnel_delete"}),
     ("nodes/{id}/tunnel/rotate", {"POST": "api_node_tunnel_rotate"}),
     ("configs", {"GET": "api_configs"}),
+    ("configs/order", {"POST": "api_config_order"}),
     ("configs/{id}/name", {"PATCH": "api_config_rename"}),
     ("external-config-preview", {"POST": "api_external_preview"}),
     ("external-configs", {"POST": "api_external_save"}),
@@ -268,7 +269,7 @@ ROUTES = _routes([
 ])
 
 CHILD_ALLOWED = {
-    "api_nodes", "api_node_get", "api_tags", "api_configs", "api_config_rename",
+    "api_nodes", "api_node_get", "api_tags", "api_configs", "api_config_rename", "api_config_order",
     "api_external_preview", "api_external_save", "api_external_delete",
     "api_topologies", "api_topology_get", "api_topology_preview", "api_topology_save",
     "api_topology_delete", "api_topology_action", "api_failover_preview",

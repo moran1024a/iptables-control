@@ -227,7 +227,7 @@ async def view(monitor, body, now, authorize=None):
         members = {m["id"]: m for m in configurations.members(c, link["id"]) if not m["deleted"]}
         choices = [
             dict(id=m["id"], name=m["name"])
-            for m in members.values()
+            for m in sorted(members.values(), key=configurations.display_key)
         ]
         selected = body.get("configuration", choices[0]["id"] if choices else None)
         if selected is not None and (

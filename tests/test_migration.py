@@ -6,6 +6,22 @@ import database, errors, migrations, settings
 
 
 class MigrationTests(Fixture, unittest.TestCase):
+    def test_611_migration_keeps_group_link_then_configuration_order(self):
+        node = self.node()
+        group = database.default_group(self.db, "topologies")
+        links = [self.save(self.graph([node])) for _ in range(3)]
+        before = [r["id"] for r in self.call("api_configs")["configs"]]
+        self.call("api_order", dict(groups=[group], ids=links[::-1]), "topologies")
+        with self.db:
+            self.db.execute("ALTER TABLE configurations DROP COLUMN sort")
+            self.db.execute("PRAGMA user_version=611")
+        self.db.close()
+        self.db = migrations.init_db()
+        self.assertTrue(Path(settings.DB_PATH + ".pre-612.bak").exists())
+        self.assertEqual([r["id"] for r in self.call("api_configs")["configs"]], before[::-1])
+        self.call("api_order", dict(groups=[group], ids=links), "topologies")
+        self.assertEqual([r["id"] for r in self.call("api_configs")["configs"]], before[::-1])
+
     def test_unsupported_schema_fails_without_migrating(self):
         # 300 is pre-0.5, 504 is 0.5.3 and 602 is a 0.6.0 RC: all must go through 0.6.5 first.
         for version in (300, 504, 602):

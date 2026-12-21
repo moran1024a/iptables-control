@@ -167,6 +167,16 @@ def upgrade_611(conn):
     conn.execute("ALTER TABLE configurations ADD COLUMN solo INTEGER NOT NULL DEFAULT 0")
 
 
+def upgrade_612(conn):
+    # Freeze the old display order before allowing independent configuration sorting.
+    conn.execute("ALTER TABLE configurations ADD COLUMN sort INTEGER NOT NULL DEFAULT 0")
+    rows = conn.execute("""
+        SELECT ROW_NUMBER() OVER (PARTITION BY t.group_id ORDER BY t.sort,t.id,f.id), f.id
+        FROM configurations f JOIN topologies t ON t.id=f.topology_id
+    """).fetchall()
+    conn.executemany("UPDATE configurations SET sort=? WHERE id=?", rows)
+
+
 # user_version -> (backup suffix, step to the next version). 603 is 0.6.0.
 UPGRADES = {
     603: (".pre-0.6.4.bak", upgrade_604),
@@ -177,4 +187,5 @@ UPGRADES = {
     608: (".pre-609.bak", upgrade_609),
     609: (".pre-610.bak", upgrade_610),
     610: (".pre-611.bak", upgrade_611),
+    611: (".pre-612.bak", upgrade_612),
 }

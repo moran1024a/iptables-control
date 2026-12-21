@@ -40,9 +40,44 @@ def code(ident):
     return f"C{ident:04d}"
 
 
-def order(c, account_id=None):
-    ranks = {r["id"]: i for i, r in enumerate(database.owned_rows(c, "topologies", account_id))}
-    return lambda item: (ranks.get(item["topology_id"], 0), item["id"])
+def display_key(config):
+    return config["sort"], config["id"]
+
+
+def append_to_group(c, group_id, ids):
+    """Append new or moved configurations in their previous relative order."""
+    if not ids:
+        return
+    base = c.execute(
+        "SELECT COALESCE(MAX(f.sort),0) FROM configurations f JOIN topologies t ON t.id=f.topology_id "
+        "WHERE t.group_id=? AND f.deleted=0", (group_id,)
+    ).fetchone()[0]
+    c.executemany("UPDATE configurations SET sort=? WHERE id=?", enumerate(ids, base + 1))
+
+
+def save_order(c, groups, account_id=None):
+    """Each changed group must still match the account's original ordered IDs."""
+    if not isinstance(groups, list):
+        raise errors.UserError("配置排序格式无效")
+    current = {}
+    for group_id, cid in c.execute(
+        "SELECT t.group_id,f.id FROM configurations f JOIN topologies t ON t.id=f.topology_id "
+        "JOIN item_groups g ON g.id=t.group_id WHERE f.deleted=0 AND g.account_id IS ? "
+        "ORDER BY t.group_id,f.sort,f.id", (account_id,)
+    ):
+        current.setdefault(group_id, []).append(cid)
+    updates = []
+    for group in groups:
+        if not isinstance(group, dict) or type(group.get("id")) is not int:
+            raise errors.UserError("配置排序格式无效")
+        before, ids = group.get("previous"), group.get("ids")
+        if (not isinstance(before, list) or not isinstance(ids, list)
+                or any(type(i) is not int for i in before + ids)
+                or before != current.pop(group["id"], None)
+                or len(ids) != len(before) or set(ids) != set(before)):
+            raise errors.UserError("配置或顺序已变化，请刷新后重试", status=409)
+        updates.extend(enumerate(ids, 1))
+    c.executemany("UPDATE configurations SET sort=? WHERE id=?", updates)
 
 
 def plans(c, graph, existing=(), prefix=(), required=(), entry=None):
@@ -236,6 +271,8 @@ def save_topology(c, body, ident=None, *, account_id=None):
     limit = quotas.config_limit(c, account_id)
     before = quotas.config_count(c, account_id) if limit is not None else 0
     if old:
+        if group != old["group_id"]:
+            append_to_group(c, group, [r["id"] for r in sorted(existing, key=display_key) if not r["deleted"]])
         c.execute(
             "UPDATE topologies SET name=?,group_id=?,graph=?,revision=revision+1 WHERE id=?",
             (name, group, execution.dump(graph), ident),
@@ -253,6 +290,7 @@ def save_topology(c, body, ident=None, *, account_id=None):
     chosen = plans(c, graph, existing)
     requested = {(p[0], p[-1]): p for p in checked_paths(graph, body.get("paths", []))}
     wanted = set()
+    added = []
     for item in chosen:
         pair = item["entry"], item["target"]
         wanted.add(pair)
@@ -270,6 +308,8 @@ def save_topology(c, body, ident=None, *, account_id=None):
             graph["ports"]["/".join(pair)] = port
         plan = topology.compile_plan(graph, requested.get(pair, item["path"]), port)
         if prior:
+            if prior["deleted"]:
+                added.append(prior["id"])
             if (
                 prior["deleted"]
                 and prior["applied"]
@@ -298,12 +338,14 @@ def save_topology(c, body, ident=None, *, account_id=None):
                 (ident, *pair, execution.dump(plan)),
             ).lastrowid
             c.execute("UPDATE configurations SET name=? WHERE id=?", (f"配置 {cid:04d}", cid))
+            added.append(cid)
     for r in existing:
         if (r["entry"], r["target"]) not in wanted:
             c.execute(
                 "UPDATE configurations SET deleted=1,desired=NULL,state='deleting' WHERE id=?",
                 (r["id"],),
             )
+    append_to_group(c, group, added)
     c.execute("UPDATE topologies SET graph=?,suspended=0 WHERE id=?", (execution.dump(graph), ident))
     if limit is not None:
         quotas.check_config_limit(limit, before, quotas.config_count(c, account_id))
@@ -531,13 +573,17 @@ def detail(c, ident, account_id=None, *, statuses=None):
                 item["message"] = "自动灾备状态更新"
     if r["suspended"]:
         state = "suspended"
+    # Display order must not affect the state, graph layout or failover decisions.
+    error = next((v["error"] for v in views if v["error"]), "")
+    ranks = {item["id"]: display_key(item) for item in configs}
+    views.sort(key=lambda v: ranks[v["id"]])
     return dict(
         r,
         graph=graph,
         view_graph=display,
         configurations=views,
         state="deleting" if r["deleted"] else state,
-        error=next((v["error"] for v in views if v["error"]), ""),
+        error=error,
         events=events,
         cleanup=cleanup,
         sync=dict(
@@ -599,15 +645,13 @@ def configs(c, account_id=None):
     statuses = {}
     allowed = database.allowed_nodes(c, account_id)
     visible = database.visible_address_nodes(c, account_id)
-    for r in sorted(
-        [dict(r) for r in c.execute(
-            "SELECT f.* FROM configurations f JOIN topologies t ON t.id=f.topology_id "
-            "JOIN item_groups g ON g.id=t.group_id WHERE f.deleted=0 AND g.account_id IS ?", (account_id,)
-        )],
-        key=order(c, account_id),
+    for row in c.execute(
+        "SELECT f.*,t.suspended,t.name AS topology_name,t.group_id FROM configurations f "
+        "JOIN topologies t ON t.id=f.topology_id JOIN item_groups g ON g.id=t.group_id "
+        "WHERE f.deleted=0 AND g.account_id IS ? ORDER BY g.sort,g.id,f.sort,f.id", (account_id,)
     ):
-        parent = get_topology(c, r["topology_id"])
-        v = view(c, r, parent["suspended"], visible, statuses)
+        r = dict(row)
+        v = view(c, r, r["suspended"], visible, statuses)
         plan = json.loads(r["applied"])["plan"] if r["applied"] else json.loads(r["desired"])
         target = database.get_target(c, plan["target"])
         entry_visible = allowed is None or plan["entry"] in allowed
@@ -616,8 +660,8 @@ def configs(c, account_id=None):
                 v,
                 source="topology",
                 topology_id=r["topology_id"],
-                topology_name=parent["name"],
-                group_id=parent["group_id"],
+                topology_name=r["topology_name"],
+                group_id=r["group_id"],
                 entry_name=database.get_node(c, plan["entry"])["name"] if entry_visible else "已撤权节点",
                 entry_tags=node_tags.listing(c, plan["entry"]) if entry_visible else [],
                 target_name=target["name"],

@@ -102,6 +102,33 @@ class AccountTests(Fixture, unittest.TestCase):
         revision = self.db.execute("SELECT revision FROM accounts WHERE id=?", (ident,)).fetchone()[0]
         return self.call_api("PATCH", f"accounts/{ident}", self.admin, dict(revision=revision, **fields))
 
+    def test_only_owned_complete_groups_can_be_reordered_and_stale_saves_fail(self):
+        node = self.node()
+        self.save(self.graph([node]))
+        _, child = self.create("sort-child", [node])
+        target = self.call_api("POST", "targets", child, dict(name="target", host="1.1.1.1", port=443))["id"]
+        for name in ("one", "two"):
+            self.call_api("POST", "topologies", child, dict(name=name, graph=self.graph([node], target)))
+
+        def order(token):
+            items = self.call_api("GET", "configs", token)["configs"]
+            return items[0]["group_id"], [r["id"] for r in items]
+
+        group, ids = order(child)
+        parent_group, parent = order(self.admin)
+        change = dict(id=group, previous=ids, ids=ids[::-1])
+        self.call_api("POST", "configs/order", self.admin, dict(groups=[change]), expect=409)
+        invalid = [dict(id=parent_group, previous=parent, ids=parent), dict(change, ids=parent + ids[1:]),
+                   dict(change, ids=ids[:1]), dict(change, ids=ids[:1] * 2), dict(change, ids=[True, ids[1]])]
+        for bad in invalid:
+            self.call_api("POST", "configs/order", child, dict(groups=[bad]), expect=409)
+        self.call_api("POST", "configs/order", child, dict(groups=[change, change]), expect=409)
+        self.assertEqual(order(child), (group, ids))
+        self.call_api("POST", "configs/order", child, dict(groups=[change]))
+        self.call_api("POST", "configs/order", child, dict(groups=[change]), expect=409)
+        self.assertEqual(order(child), (group, ids[::-1]))
+        self.assertEqual(order(self.admin), (parent_group, parent))
+
     def test_child_sees_its_tags_in_the_admin_order_and_cannot_reorder(self):
         shared, private = self.node("shared"), self.node("private")
         ids = [self.call_api("POST", "tags", self.admin, dict(name=n))["id"] for n in ("a", "b", "c")]

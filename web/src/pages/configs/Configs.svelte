@@ -31,10 +31,10 @@
   import ExternalConfigDialog from './ExternalConfigDialog.svelte';
   import { configKey, configSearchText, type AnyConfig } from './model';
 
-  let sorting = $state(false);
-  const list = usePoll((signal) => get<ConfigsList>('configs', { signal }), { interval: 5000, paused: () => sorting });
+  let sorting = $state<'topology' | 'external' | null>(null);
+  const list = usePoll((signal) => get<ConfigsList>('configs', { signal }), { interval: 5000, paused: () => !!sorting });
   // Subscriptions only say which configurations they include and which they cannot export; that rarely changes.
-  const subscriptions = usePoll((signal) => get<SubscriptionsList>('subscriptions', { signal }), { interval: 30000 });
+  const subscriptions = usePoll((signal) => get<SubscriptionsList>('subscriptions', { signal }), { interval: 30000, paused: () => !!sorting });
   const filters = filtersFor('configs', { q: '', state: '', source: '', group: '' });
   const filtering = $derived(anyFilter(filters));
   const data = $derived(list.data);
@@ -54,6 +54,17 @@
   const shownCount = $derived(shownGenerated.length + shownExternal.length);
   const externalTotals = $derived(Object.fromEntries(externalGroups.map((g) => [g.id, external.filter((c) => c.group_id === g.id).length])));
   const canSort = $derived(external.length > 1 || externalGroups.length > 1);
+  const sortableGroups = $derived.by(() => {
+    const counts = new Map<number, number>();
+    for (const c of generated) counts.set(c.group_id, (counts.get(c.group_id) ?? 0) + 1);
+    return linkGroups.filter((g) => (!filters.group || String(g.id) === filters.group) && (counts.get(g.id) ?? 0) > 1);
+  });
+  const partialList = $derived(!!filters.q || !!filters.state || filters.source === 'external');
+
+  function finishSorting(saved: boolean) {
+    sorting = null;
+    if (saved) void list.refresh();
+  }
   // The whole 外部导入 section folds; saved with the group folds. Filtering opens it, as it does groups.
   const externalShown = $derived(filtering || !collapsed.has('configs-external', 0));
 
@@ -141,11 +152,18 @@
         items={[
           { label: '新建外部配置分组', icon: FolderPlus, onselect: () => (groupOpen = true) },
           {
+            label: '链路配置排序',
+            icon: ArrowUpDown,
+            disabled: partialList || !sortableGroups.length,
+            hint: partialList ? '请先清除筛选' : !sortableGroups.length ? '组内至少需要两条配置' : undefined,
+            onselect: () => (sorting = 'topology'),
+          },
+          {
             label: '外部配置排序',
             icon: ArrowUpDown,
             disabled: !canSort || filtering,
             hint: filtering ? '筛选时不可用' : undefined,
-            onselect: () => (sorting = true),
+            onselect: () => (sorting = 'external'),
           },
         ]}
       />
@@ -196,17 +214,18 @@
     {:else}
       <Loading />
     {/if}
-  {:else if sorting}
+  {:else if sorting === 'topology'}
+    <p class="px-1 text-[0.8667rem] font-semibold">链路配置排序</p>
+    <SortList kind="configs" groups={sortableGroups} items={generated} fixedGroups onfinish={finishSorting}>
+      {#snippet row(config)}
+        <code class="shrink-0 rounded-sm bg-surface-3 px-1 text-2xs leading-4 font-medium text-fg-muted">{config.code}</code>
+        <span class="truncate text-sm font-medium">{config.name}</span>
+        <span class="ml-auto max-w-[40%] truncate text-xs text-fg-muted">{config.topology_name}</span>
+      {/snippet}
+    </SortList>
+  {:else if sorting === 'external'}
     <p class="px-1 text-[0.8667rem] font-semibold">外部配置排序</p>
-    <SortList
-      kind="external_configurations"
-      groups={externalGroups}
-      items={external}
-      onfinish={(saved) => {
-        sorting = false;
-        if (saved) void list.refresh();
-      }}
-    >
+    <SortList kind="external_configurations" groups={externalGroups} items={external} onfinish={finishSorting}>
       {#snippet row(config)}
         <code class="shrink-0 rounded-sm bg-surface-3 px-1 text-2xs leading-4 font-medium text-fg-muted">{config.code}</code>
         <span class="truncate text-sm font-medium">{config.name}</span>
@@ -232,7 +251,7 @@
   {:else}
     {#if !filtering || shownGenerated.length}
       <section class="flex flex-col gap-2" aria-label="链路生成的配置">
-        {@render heading('链路生成', shownGenerated.length, generated.length, '名称可以改；分组、顺序和增删跟随所属链路。')}
+        {@render heading('链路生成', shownGenerated.length, generated.length, '分组跟随链路，组内可单独排序。')}
         {#if generated.length}
           <GroupedList kind="configs" label="配置" groups={linkGroups} items={shownGenerated} {filtering} editable={false} onchange={list.refresh}>
             {#snippet row(config)}

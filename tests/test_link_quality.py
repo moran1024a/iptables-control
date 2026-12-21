@@ -10,6 +10,29 @@ import configurations, database, link_quality, network_quality as q, probe_store
 
 
 class QualityTests(Fixture, unittest.TestCase):
+    def test_link_and_quality_picker_follow_display_order_and_keep_explicit_selection(self):
+        entry, relay = self.node(), self.node("relay")
+        self.ready(entry, relay)
+        graph = self.graph([entry, relay])
+        other = self.target("example.org")
+        graph["vertices"].append(dict(id=f"t{other}", kind="target", target_id=other))
+        graph["edges"].append([f"v{relay}", f"t{other}"])
+        ident = self.save(graph)
+        self.settle()
+        monitor = self.monitor()
+        before = configurations.detail(self.db, ident)
+        ids = [item["id"] for item in before["configurations"]]
+        self.call("api_config_order", dict(groups=[dict(id=before["group_id"], previous=ids, ids=ids[::-1])]))
+        after = configurations.detail(self.db, ident)
+        self.assertEqual([r["id"] for r in after["configurations"]], ids[::-1])
+        self.assertEqual(before["view_graph"], after["view_graph"])
+        self.assertEqual(before["revision"], after["revision"])
+        result = asyncio.run(link_quality.view(monitor, dict(id=ident), 1100))
+        self.assertEqual([r["id"] for r in result["configurations"]], ids[::-1])
+        self.assertEqual(result["configuration"], ids[-1])
+        explicit = asyncio.run(link_quality.view(monitor, dict(id=ident, configuration=ids[0]), 1100))
+        self.assertEqual(explicit["configuration"], ids[0])
+
     def test_seven_day_unknown_history_is_bounded_and_keeps_measurements(self):
         start, now = 1001, 1001 + q.RETENTION
         spec = dict(scope='topologies', owner_id=1, topology_id=1, section='x', protocol='icmp-echo-v1',

@@ -6,6 +6,38 @@ import configurations, database, errors, execution, forwarding, topology
 
 
 class TopologyTests(Fixture, unittest.TestCase):
+    def test_configuration_order_survives_edit_regroup_delete_and_restore(self):
+        node = self.node()
+        one, two = self.target(), self.target("second.example")
+        first, both = self.graph([node], one), self.graph([node], one)
+        both["vertices"].append(dict(id=f"t{two}", kind="target", target_id=two))
+        both["edges"].append([f"v{node}", f"t{two}"])
+        default = database.default_group(self.db, "topologies")
+        group = self.call("api_group_add", dict(kind="topologies", name="B"))["id"]
+        a = self.save(both)
+        b = self.save(first)
+        other = self.save(first, group_id=group)
+
+        def ids():
+            return [c["id"] for c in self.call("api_configs")["configs"]]
+
+        x, y, z, w = ids()
+        self.call("api_config_order", dict(groups=[dict(id=default, previous=[x, y, z], ids=[y, z, x])]))
+        self.assertEqual(ids(), [y, z, x, w])
+        self.call("api_order", dict(groups=[group, default], ids=[other, b, a]), "topologies")
+        self.save(both, a, failover_enabled=True)
+        self.assertEqual(ids(), [w, y, z, x])
+        self.save(both, a, group_id=group)
+        self.assertEqual(ids(), [w, y, x, z])
+        self.call("api_group_del", {}, group)
+        self.assertEqual(ids(), [z, w, y, x])
+        self.save(first, a)
+        self.assertEqual(ids(), [z, w, x])
+        self.save(both, a)
+        self.assertEqual(ids(), [z, w, x, y])
+        self.save(both, b)
+        self.assertEqual(ids()[:-1], [z, w, x, y])
+
     def test_sparse_independent_first_hops_and_offline_save(self):
         a, b, c, d = [self.node(x) for x in "ABCD"]
         t, u = self.target(), self.target("example.com")

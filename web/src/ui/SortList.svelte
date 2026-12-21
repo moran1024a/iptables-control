@@ -14,13 +14,15 @@
     /** API kind: the order is saved with `POST <kind>/order`. */
     kind: string;
     groups: Group[];
+    /** Only reorder items within each group, checking its original order when saving. */
+    fixedGroups?: boolean;
     items: T[];
     /** Compact content of one item. */
     row: Snippet<[T]>;
     /** Called when sort mode ends; `saved` tells whether to reload. */
     onfinish: (saved: boolean) => void;
   };
-  let { kind, groups, items, row, onfinish }: Props = $props();
+  let { kind, groups, fixedGroups = false, items, row, onfinish }: Props = $props();
 
   type Section = { group: Group; items: T[] };
   // A private copy: the list must not shift under the pointer if the page data changes meanwhile.
@@ -55,7 +57,16 @@
   async function save() {
     saving = true;
     try {
-      await post(`${kind}/order`, { groups: sections.map((s) => s.group.id), ids: sections.flatMap((s) => s.items.map((item) => item.id)) });
+      if (fixedGroups) {
+        const changedGroups = sections.flatMap((section, i) => {
+          const previous = start[i].items.map((item) => item.id);
+          const ids = section.items.map((item) => item.id);
+          return ids.some((id, j) => id !== previous[j]) ? [{ id: section.group.id, previous, ids }] : [];
+        });
+        if (changedGroups.length) await post(`${kind}/order`, { groups: changedGroups });
+      } else {
+        await post(`${kind}/order`, { groups: sections.map((s) => s.group.id), ids: sections.flatMap((s) => s.items.map((item) => item.id)) });
+      }
       toast.ok('顺序已保存');
       onfinish(true);
     } catch (err) {
@@ -87,9 +98,11 @@
 
 <div class="sticky top-12 z-20 -mx-1 flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-accent-soft px-3 py-2 lg:top-2" inert={saving}>
   <p class="text-[0.8667rem] text-accent-text">
-    {grouped
-      ? '拖动手柄调整分组和组内顺序，完成后保存。更换分组请在编辑中选择。'
-      : '拖动左侧手柄调整顺序，完成后保存。'}
+    {#if fixedGroups}
+      拖动手柄调整组内顺序，订阅将按此顺序下发。
+    {:else}
+      {grouped ? '拖动手柄调整分组和组内顺序，完成后保存。更换分组请在编辑中选择。' : '拖动左侧手柄调整顺序，完成后保存。'}
+    {/if}
   </p>
   <div class="flex gap-2">
     <Button size="sm" onclick={cancel}>取消</Button>
@@ -105,13 +118,15 @@
       animate:flip={{ duration: 160 }}
       class="overflow-hidden rounded-lg border bg-surface shadow-sm {dragging === 'g' + section.group.id ? 'relative z-10 border-accent shadow-md' : ''}"
     >
-      {#if grouped}
-        <header class="flex h-10 items-center border-b bg-surface-2/70 pr-3">
-          {@render handle(
-            `移动分组 ${section.group.name}`,
-            (event) => drag(event, 'g' + section.group.id, '[data-sort-group]', moveGroup),
-            (event) => keyMove(event, sectionIndex, moveGroup),
-          )}
+      {#if grouped || fixedGroups}
+        <header class="flex h-10 items-center border-b bg-surface-2/70 pr-3" class:pl-3={fixedGroups}>
+          {#if !fixedGroups}
+            {@render handle(
+              `移动分组 ${section.group.name}`,
+              (event) => drag(event, 'g' + section.group.id, '[data-sort-group]', moveGroup),
+              (event) => keyMove(event, sectionIndex, moveGroup),
+            )}
+          {/if}
           <span class="truncate text-[0.8667rem] font-semibold">{section.group.name}</span>
           <span class="ml-2 text-xs text-fg-muted">{section.items.length} 个</span>
         </header>

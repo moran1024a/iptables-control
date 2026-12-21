@@ -4,7 +4,7 @@
 
 **当前版本为 0.7.0**，支持子账户（到期、流量额度与重置周期）、可视化拓扑、多入口与多目标、权重灾备、订阅、7 天网络质量图和链路诊断。主动节点使用 Go + nftables，被动节点使用 Bash + iptables。
 
-[**测试版：0.7.1-rc.5**](https://github.com/moran1024a/iptables-control/releases/tag/v0.7.1-rc.5) 优化长时间范围的网络质量曲线和配置调度，修复[隧道转发](#隧道转发)及被动节点立即同步问题。升级主动 Agent 时，已有的 Xray 隧道会重启一次以切换到私有管理接口。被动 Agent 和单机脚本不变。详见[更新记录](CHANGELOG.md)。下文命令仍使用正式版 0.7.0。
+**测试版：0.7.1-rc.6** 支持在「配置 → 更多操作 → 链路配置排序」中按组拖动配置。升级时保留原有顺序，数据库升级至 612，回退需恢复升级前备份。下文安装命令仍使用正式版 0.7.0。
 
 [下载版本](https://github.com/moran1024a/iptables-control/releases) · [更新记录](CHANGELOG.md) · [问题反馈](https://github.com/moran1024a/iptables-control/issues)
 
@@ -165,7 +165,9 @@ sudo systemctl disable --now ipt-forward-selfcheck.timer ipt-forward-selfcheck.s
 
 ### 配置与订阅
 
-链路生成的配置使用固定 **C 编号**，跟随链路分组和排序；“配置 → 导入配置”可手动导入外部节点，使用固定 **E 编号**，可独立分组和排序。两者均可改名，导入链接和订阅使用配置名称。
+链路生成的配置使用固定 **C 编号**，分组跟随链路。测试版 0.7.1-rc.6 起，可在「配置 → 更多操作 → 链路配置排序」中拖动组内配置，点击「完成」保存。订阅按此顺序下发，新增或移入的配置排在组末尾。
+
+在「配置 → 导入配置」中手动导入的外部节点使用固定 **E 编号**，可独立分组和排序。两类配置均可改名，导入链接和订阅使用配置名称。
 
 外部导入支持九类：**SS／SS2022、VMess、VLESS、Trojan、Hysteria2、TUIC v5、AnyTLS、SOCKS5、HTTP／HTTPS**。只支持单节点链接，不导入第三方订阅地址；外部配置由客户端直接连接。
 
