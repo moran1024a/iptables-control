@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const version = "0.7.1-rc.7"
+const version = "0.7.1"
 const tableName = "ictl_active"
 
 type M = map[string]any

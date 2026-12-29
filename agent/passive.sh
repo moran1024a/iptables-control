@@ -4,7 +4,7 @@
 set -u
 umask 077
 
-VERSION="0.7.1-rc.7"
+VERSION="0.7.1"
 BIN="/usr/local/lib/ictl/passive.sh"
 CONF_DIR="/etc/ictl"
 CONF="$CONF_DIR/agent.conf"

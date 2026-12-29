@@ -2,9 +2,7 @@
 
 轻量的 IPv4 端口转发管理工具。通过 Web 面板管理多台服务器，也可使用 `ipt.sh` 独立管理单机转发。
 
-**当前版本为 0.7.0**，支持子账户（到期、流量额度与重置周期）、可视化拓扑、多入口与多目标、权重灾备、订阅、7 天网络质量图和链路诊断。主动节点使用 Go + nftables，被动节点使用 Bash + iptables。
-
-**测试版：0.7.1-rc.7** 新增被动 Agent 的 SS2022 管理代理。数据库沿用 rc.6 的 612 版，从正式版升级前请备份数据库。下文安装命令仍使用正式版 0.7.0。
+**当前版本为 0.7.1**。支持多入口与多目标、自动灾备、Xray 隧道转发、订阅和子账户。主动节点使用 Go + nftables，被动节点使用 Bash + iptables。两种模式都可通过 SS2022 连接服务端。
 
 [下载版本](https://github.com/moran1024a/iptables-control/releases) · [更新记录](CHANGELOG.md) · [问题反馈](https://github.com/moran1024a/iptables-control/issues)
 
@@ -27,7 +25,7 @@
 在已安装并启动 Docker 的 Linux 服务器上执行：
 
 ```bash
-curl -fsSL https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/install-server.sh | bash
+curl -fsSL https://github.com/moran1024a/iptables-control/releases/download/v0.7.1/install-server.sh | bash
 ```
 
 打开安装结果中的**完整面板地址**，使用 `admin` / `admin_pass` 登录并按提示修改账号密码。
@@ -46,9 +44,9 @@ curl -fsSL https://github.com/moran1024a/iptables-control/releases/download/v0.7
 
 请在云安全组和系统防火墙中放行转发使用的 TCP／UDP 端口。
 
-**SS2022 管理代理**（被动节点需 0.7.1-rc.7 或更高版本）
+**SS2022 管理代理**
 
-- 安装时在接入命令的 `--kind 'active'` 或 `--kind 'passive'` 后、最后一个 `)` 前加上 `--proxy 'ss://…'`。也可在节点运行 `sudo ictl --proxy-settings` 设置、修改或开关代理，密钥输入不回显。支持 AES-128、AES-256 和 ChaCha20，接入地址需使用 HTTPS。
+- 安装时在接入命令的 `--kind 'active'` 或 `--kind 'passive'` 后、最后一个 `)` 前加上 `--proxy 'ss://…'`。为避免链接留在命令历史中，建议在节点运行 `sudo ictl --proxy-settings` 设置或开关代理，输入不回显。支持 AES-128、AES-256 和 ChaCha20，接入地址需使用 HTTPS。
 - 新设置通过连接测试后才保存。重装不传参数会保留设置，传 `--proxy off` 可恢复直连。旧节点请先在原模式运行 `sudo ictl --update`，再切换模式以保留代理状态。
 - 被动节点仅在同步、回执、诊断上报或更新等管理请求期间使用代理。代理故障不会自动直连。UDP 唤醒仍由服务端直发，白名单填写服务端实际出口 IP。业务转发和探测走原路径。
 
@@ -59,7 +57,7 @@ curl -fsSL https://github.com/moran1024a/iptables-control/releases/download/v0.7
 不需要服务端或 Agent，在使用 systemd 的 Linux 服务器执行：
 
 ```bash
-curl -fsSL https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/ipt.sh -o ipt.sh.download &&
+curl -fsSL https://github.com/moran1024a/iptables-control/releases/download/v0.7.1/ipt.sh -o ipt.sh.download &&
 sudo install -m 755 ipt.sh.download /root/ipt.sh.new &&
 sudo mv -f /root/ipt.sh.new /root/ipt.sh &&
 sudo bash /root/ipt.sh
@@ -71,7 +69,7 @@ sudo bash /root/ipt.sh
 
 **先升级服务端，再升级节点。** 服务端重新执行安装命令即可；安装器保留升级前数据库备份，启动失败时尝试回退。相同版本需要重建时追加 `--force`。自定义 Docker Compose 部署请沿用原配置更换镜像版本。
 
-升级到 0.7.0 后，各节点 Agent 也需更新到 **0.7.0**。开启自动更新的主动节点会自行升级；被动节点和关闭自动更新的主动节点，在节点上执行以下命令。从 0.6.x 升级时，节点更新前涉及它的链路修改和灾备切换会显示「等待 Agent 升级」，已生效的转发不受影响。
+开启自动更新的主动节点会自行升级。被动节点和关闭自动更新的主动节点，请在节点上执行以下命令。0.7.0 节点可以继续使用原有转发功能，启用新功能前请更新 Agent。远程唤醒只同步配置，不升级程序。
 
 ```bash
 sudo ictl --update
@@ -87,12 +85,12 @@ sudo env GODEBUG=http2client=0 ictl --update
 
 单机脚本重新执行其安装命令即可；自定义安装路径的用户请覆盖原路径。
 
-**升级数据说明：**
+**升级与回退**
 
-- **0.6.0-rc.7、0.6.0 及以上 → 0.7.0**：账户、授权、配额、节点、链路、配置、订阅、流量和质量记录全部保留。数据库升级至 609，旧版本服务端无法读取。从 0.6.4 及以上升级，面板登录不失效；从 0.6.0～0.6.3 升级需要重新登录面板，原有业务数据归管理员。
-- **子账户的停用和到期改为暂停**：升级前已停用的子账户，重新启用后链路需由该账户编辑并保存，订阅需重新启用。升级前设置了到期时间的账户，到期后暂停，不再删除。现有账户的流量周期均为「不重置」，额度行为不变。
-- **0.6.0 RC1～RC6**：先升级到 0.6.5，升级时移除受管 VLESS Reality 目标及关联配置，其他数据保留。
-- **0.5.3**：先升级到 0.6.5，升级时仅保留节点身份、IP、分组、模式、接入设置和管理员设置，目标、链路、配置、订阅及历史记录会清空；被动节点首次迁移需执行 `sudo ictl --sync`。更早版本请先升级至 0.5.3。
+- 从 **0.7.0** 或 **0.7.1 测试版** 升级，保留节点、账户、配置、订阅和历史记录。数据库升级至 **612**，rc.6 和 rc.7 已是该版本。配置初始顺序沿用升级前的显示顺序。从 0.7.0 升级时，Docker 安装器和三步迁移最多会新增四份数据库备份，请先检查磁盘空间。
+- 从 **rc.1 至 rc.4** 升级时，已启用的 Xray 隧道会重启一次，连接可能短暂中断。使用过 rc.1 或 rc.2 的 VMess 隧道，请刷新订阅或重新导入。
+- 从 **0.6.0-rc.7 或 0.6.x 正式版** 可直接升级。节点升级前，涉及它的链路修改和灾备切换会等待，已生效的转发保持原状。0.6.0 至 0.6.3 的用户需要重新登录面板，原有业务数据归管理员。从 0.6.x 升级后，子账户到期改为暂停。已停用的账户重新启用后，需重新保存链路并启用订阅。
+- **0.6.0 RC1～RC6 和 0.5.3** 需先升级到 0.6.5。前者会移除受管 VLESS Reality 目标及关联配置。0.5.3 仅保留节点身份、IP、分组、模式、接入设置和管理员设置，其他数据会清空。更早版本请先升级至 0.5.3。
 
 Docker 升级备份位于数据卷内的 `/data/ictl.db.pre-deploy-*.bak`。回退须同时恢复旧数据库与旧镜像：先停止容器，删除数据卷内的 `ictl.db-wal` 和 `ictl.db-shm`（如有），再用备份覆盖 `ictl.db`，备份之后的数据改动会丢失。这两个文件属于数据库本身，数据目录须位于本机文件系统（默认的 Docker 数据卷即是），复制数据库前先停止容器。详细变更见 [CHANGELOG](CHANGELOG.md)。
 
@@ -107,7 +105,7 @@ sudo ictl --uninstall
 **服务端：** 删除容器和镜像，保留数据卷：
 
 ```bash
-curl -fsSL https://github.com/moran1024a/iptables-control/releases/download/v0.7.0/install-server.sh | bash -s -- --uninstall
+curl -fsSL https://github.com/moran1024a/iptables-control/releases/download/v0.7.1/install-server.sh | bash -s -- --uninstall
 ```
 
 追加 `--purge` 会永久删除默认数据卷。卸载服务端不会清理远端节点规则。
@@ -167,7 +165,7 @@ sudo systemctl disable --now ipt-forward-selfcheck.timer ipt-forward-selfcheck.s
 
 ### 配置与订阅
 
-链路生成的配置使用固定 **C 编号**，分组跟随链路。测试版 0.7.1-rc.6 起，可在「配置 → 更多操作 → 链路配置排序」中拖动组内配置，点击「完成」保存。订阅按此顺序下发，新增或移入的配置排在组末尾。
+链路生成的配置使用固定 **C 编号**，分组跟随链路。可在「配置 → 更多操作 → 链路配置排序」中拖动组内配置，点击「完成」保存。订阅按此顺序下发，新增或移入的配置排在组末尾。
 
 在「配置 → 导入配置」中手动导入的外部节点使用固定 **E 编号**，可独立分组和排序。两类配置均可改名，导入链接和订阅使用配置名称。
 
@@ -186,7 +184,7 @@ sudo systemctl disable --now ipt-forward-selfcheck.timer ipt-forward-selfcheck.s
    XHTTP 可选模式 auto、packet-up、stream-up 或 stream-one，写入客户端链接；节点接收所有模式，只有上行用 GET、或上行数据放在 Cookie 或请求头时为 packet-up。「XHTTP 参数」可调整填充、会话 ID、序号、上行方式和分块、连接复用（xmux）、自定义请求头等 Xray 参数，均有默认值，留空即为 Xray 的默认值；两端共用的参数同时写入节点和链接的 `extra`，只作用于客户端的参数只写入链接。上行数据放在 Cookie 或请求头时，单次上行默认 4000 字节，以符合 Xray 默认的请求头大小限制；填充和这类上行超出节点的最大请求头字节时不能保存。
 3. **CDN**：回源地址指向节点 IP 和监听端口，回源协议与所选回源方式一致。gRPC 需要 CDN 支持 gRPC 回源。
 4. **链路**：在链路编辑器选中入口，把「入口转发方式」改为「隧道转发」。目标须为 SS、SS2022 或 VLESS ENC。隧道模式下入口的接收地址和端口由隧道决定，切回内核转发后恢复原设置；入口之后的中转、灾备和路径切换不变。
-5. **使用**：配置显示“已应用”后复制链接或加入订阅。每个配置有独立的凭据和流量统计，额度和暂停与内核转发相同。「重置凭据」立即使经该隧道的全部旧链接失效，客户端需重新导入或更新订阅。
+5. **使用**：配置显示“已应用”后复制链接或加入订阅。每个配置有独立的凭据和流量统计，额度和暂停与内核转发相同。重置凭据后，等入口节点确认应用，再重新导入或刷新订阅。节点离线时，旧凭据可能在下次同步前仍然可用。
 
 VLESS 和 Trojan 本身不加密，HTTP 回源时 CDN 到节点一段为明文。停用前须先把使用隧道的链路改回内核转发，停用后节点上的 Xray 一并移除。
 
@@ -237,4 +235,4 @@ python3 dev/demo_server.py             # 带样例数据和模拟节点的演示
 
 欢迎提交 Issue 或 PR，请隐去密钥、密码和订阅链接。
 
-服务端版本为 **0.7.0**，节点 Agent、管理器、唤醒组件和单机脚本同为 **0.7.0**。详见 [组件清单](server/components.json)。项目采用 [MIT 许可证](LICENSE)。
+服务端版本为 **0.7.1**，节点 Agent、管理器、唤醒组件和单机脚本同为 **0.7.1**。详见 [组件清单](server/components.json)。项目采用 [MIT 许可证](LICENSE)。
