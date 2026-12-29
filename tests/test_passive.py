@@ -13,6 +13,43 @@ class PassiveTests(AgentHarness,unittest.TestCase):
 
     def tearDown(self):self.temp.cleanup()
 
+    def test_manual_and_wake_use_one_shot_proxy_with_existing_deadlines(self):
+        (self.conf/'proxy.json').write_text('{"enabled":true}')
+        client = self.root/'control-client'
+        client.write_text('''#!/bin/bash
+echo "$*" >> "$MOCK_ROOT/posts"
+cat >> "$MOCK_ROOT/bodies"
+if [ -f "$MOCK_ROOT/fail" ]; then exit 1; fi
+printf 503
+''')
+        client.chmod(0o755)
+        self.assertShell(r'''
+URL=https://example.invalid/sync
+KEY="$(printf 'ab%.0s' {1..32})"; derive_keys
+curl() { touch "$MOCK_ROOT/direct"; }
+send() { printf 'private-payload' | send_request "$MOCK_ROOT/response"; }
+SOURCE=manual PHASE=begin
+[ "$(send)" = 503 ] || exit 1
+SOURCE=wake SYNC_DEADLINE=$((SECONDS+9))
+[ "$(send)" = 503 ] || exit 1
+PHASE=ack
+[ "$(send)" = 503 ] || exit 1
+touch "$MOCK_ROOT/fail"
+[ "$(send)" = 000 ] || exit 1
+rm "$MOCK_ROOT/control-client"
+[ "$(send)" = 000 ] || exit 1
+[ ! -f "$MOCK_ROOT/direct" ]
+''')
+        posts = (self.root/'posts').read_text().splitlines()
+        self.assertEqual(len(posts),4)
+        for post in posts:
+            self.assertIn('--proxy-action request --conf '+str(self.conf/'agent.conf'),post)
+            self.assertIn('--proxy-helper '+str(self.root/'sslocal'),post)
+        self.assertTrue(posts[0].endswith('--control-timeout 15'))
+        self.assertRegex(posts[1],r'--control-timeout [1-9]$')
+        self.assertTrue(posts[2].endswith('--control-timeout 5'))
+        self.assertNotIn('private-payload',(self.root/'bodies').read_text())
+
     def listener(self):
         server = socket.socket()
         server.bind(('127.0.0.1', 0))

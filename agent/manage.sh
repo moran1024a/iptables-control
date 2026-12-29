@@ -2,7 +2,7 @@
 # ictl installation manager: identity survives component replacement.
 set -uo pipefail
 umask 077
-VERSION="0.7.0"
+VERSION="0.7.1-rc.7"
 PKG=/usr/local/lib/ictl
 LIB=/var/lib/ictl
 CONF=/etc/ictl/agent.conf
@@ -37,11 +37,11 @@ flush_traffic() {
   fi
 }
 control_post() {
-  if [ -f /etc/ictl/proxy.json ] && { [ "${ICTL_ACTIVE_PROXY:-0}" = 1 ] || [ "${FROM:-}" = active ] || [ "$(cat "$LIB/agent-kind" 2>/dev/null)" = active ]; }; then
+  if [ -e /etc/ictl/proxy.json ] || [ -L /etc/ictl/proxy.json ]; then
     "$(proxy_client)" --proxy-action request --conf "$CONF" --server-url "$URL" \
       --proxy-helper "$PKG/sslocal" --control-output "$2" --control-timeout "$3" < "$1"
   else
-    curl --proxy '' --noproxy '*' -sS --connect-timeout 5 --max-time "$3" -o "$2" -w '%{http_code}' \
+    curl -q --proxy '' --noproxy '*' -sS --connect-timeout 5 --max-time "$3" -o "$2" -w '%{http_code}' \
       -H 'Content-Type: text/plain' --data-binary @"$1" "$URL" 2>/dev/null
   fi
 }
@@ -51,7 +51,7 @@ control_request() {
   aes | tail -c +9 > "$d/msg"
   req_tag="$(hmac_hex "$MK" < "$d/msg")"
   { cat "$d/msg"; hex2bin "$req_tag"; } | openssl base64 -A > "$d/req"
-  code="$(control_post "$d/req" "$d/body" "${2:-15}")"
+  code="$(control_post "$d/req" "$d/body" "${2:-15}")" || code=000
   if [ "$code" = "200" ]; then
     # 校验响应的 HMAC（绑定本次请求）后解密
     code="bad"
@@ -68,24 +68,55 @@ control_request() {
   echo "${code:-000}"
 }
 
+# A direct-only passive install has no Go client. Bootstrap it only on explicit
+# setup, without first requiring a working direct connection to the Server.
+install_control_client() (
+  local base="https://github.com/moran1024a/iptables-control/releases/download/v$VERSION"
+  local file="ictl-active-linux-$ARCH" tmp expected item
+  case "$ARCH" in amd64|arm64) ;; *) die '代理仅支持 amd64 / arm64'; return 1 ;; esac
+  tmp="$(mktemp -d "$PKG/.control-XXXXXX")" || return 1
+  trap 'rm -rf "$tmp"' EXIT
+  for item in SHA256SUMS "$file"; do
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 60 \
+      "$base/$item" -o "$tmp/$item" || { die '管理客户端获取失败，请检查 GitHub 连接'; return 1; }
+  done
+  expected="$(awk -v f="$file" '$2==f {print $1}' "$tmp/SHA256SUMS")"
+  component_matches "$tmp/$file" "$expected" || { die '管理客户端校验失败'; return 1; }
+  chmod 755 "$tmp/$file" && mv "$tmp/$file" "$PKG/control-client"
+)
 proxy_settings() {
-  local choice link client
-  [ "$(cat "$LIB/agent-kind" 2>/dev/null)" = active ] || { die '只有主动 Agent 可以设置管理代理'; return 1; }
+  local choice link client kind
+  kind="$(cat "$LIB/agent-kind" 2>/dev/null)"
+  [[ "$kind" = active || "$kind" = passive ]] || { die '请先完成 Agent 安装'; return 1; }
   [ ! -f "$WORK/transaction" ] || { die '请先完成当前交接，再修改代理'; return 1; }
   client="$(proxy_client)"
-  "$client" --proxy-action status --conf "$CONF" || true
+  if [ -x "$client" ]; then "$client" --proxy-action status --conf "$CONF" || true
+  elif [ -e /etc/ictl/proxy.json ]; then printf '缺少管理客户端，请重新设置代理。\n'
+  else printf '管理代理：关闭\n'; fi
   printf '1) 设置／修改 SS2022 代理\n2) 启用已保存代理\n3) 关闭代理，恢复直连\n0) 返回\n'
-  read -r -p '请选择：' choice
+  read -r -p '请选择：' choice || return 0
+  case "$choice" in
+    1|2) [[ "$URL" = https://* ]] || { die '管理代理需要 HTTPS 接入'; return 1; } ;;
+    3) [ -e /etc/ictl/proxy.json ] || [ -L /etc/ictl/proxy.json ] || return 0 ;;
+    *) return 0 ;;
+  esac
+  if [ "$choice" = 2 ] && [ ! -f /etc/ictl/proxy.json ]; then die '没有已保存的代理'; return 1; fi
+  # A passive node may still have an old handover client using chunked POSTs.
+  if [ ! -x "$client" ] || { [ "$kind" = passive ] && [ "$choice" != 3 ] && [ "$("$client" --version)" != "$VERSION" ]; }; then
+    install_control_client || return 1
+    client="$PKG/control-client"
+  fi
   case "$choice" in
     1) read -r -s -p 'SS2022 链接：' link; printf '\n'
        printf '%s' "$link" | "$client" --proxy-action set --conf "$CONF" --proxy-helper "$PKG/sslocal" || return 1 ;;
     2) "$client" --proxy-action enable --conf "$CONF" --proxy-helper "$PKG/sslocal" || return 1 ;;
     3) "$client" --proxy-action disable --conf "$CONF" || return 1 ;;
-    *) return 0 ;;
   esac
-  if systemctl is-active --quiet ictl-agent; then
-    systemctl kill --kill-who=main --signal=HUP ictl-agent || { die '代理已保存，管理连接重载失败，请重启 ictl-agent'; return 1; }
-  else systemctl start ictl-agent || return 1; fi
+  if [ "$kind" = active ]; then
+    if systemctl is-active --quiet ictl-agent; then
+      systemctl kill --kill-who=main --signal=HUP ictl-agent || { die '代理已保存，管理连接重载失败，请重启 ictl-agent'; return 1; }
+    else systemctl start ictl-agent || return 1; fi
+  fi
   printf '管理代理已更新，转发规则保持不变。\n'
 }
 field() { sed -n "s/^$1=//p" <<< "$REPLY"; }
@@ -204,12 +235,9 @@ finish() {
     rm -f "$LIB/active/enabled"
     printf 'passive\n' > "$LIB/mode"
   fi
-  # Keep a request client available for a retry after active -> passive cleanup.
-  if [ -x "$PKG/active" ] && [ -f /etc/ictl/proxy.json ]; then
+  # Passive sync still needs a one-shot client after the active daemon is removed.
+  if [ "$TARGET" = passive ] && [ -x "$PKG/active" ] && [ -f /etc/ictl/proxy.json ] && [ -z "${ICTL_CONTROL_CLIENT:-}" ]; then
     install -m 755 "$PKG/active" "$PKG/control-client.new" && mv "$PKG/control-client.new" "$PKG/control-client" || return 1
-  fi
-  if [ "$TARGET" = passive ] && [ -f /etc/ictl/proxy.json ]; then
-    "$(proxy_client)" --proxy-action disable --conf "$CONF" || return 1
   fi
   install_unit || return 1
   install -m 755 "$WORK/manage.sh" /usr/local/bin/ictl.new && mv /usr/local/bin/ictl.new /usr/local/bin/ictl || return 1
@@ -543,7 +571,7 @@ main() {
   mkdir -p "$WORK"
   local action="${1:-}" choice
   if [ -z "$action" ]; then
-    printf 'ictl %s\n1) 同步更新／确认切换\n2) 本地状态\n3) 更新当前 Agent\n4) 卸载\n5) 被动节点远程唤醒设置\n6) 修改接入地址／密钥\n7) 主动节点管理代理\n0) 退出\n' "$VERSION"
+    printf 'ictl %s\n1) 同步更新／确认切换\n2) 本地状态\n3) 更新当前 Agent\n4) 卸载\n5) 被动节点远程唤醒设置\n6) 修改接入地址／密钥\n7) 管理代理（SS2022）\n0) 退出\n' "$VERSION"
     read -r -p '请选择：' choice
     case "$choice" in 1) action=--sync ;; 2) action=--status ;; 3) action=--update ;; 4) action=--uninstall ;; 5) action=--wake-settings ;; 6) action=--credentials ;; 7) action=--proxy-settings ;; *) return 0 ;; esac
   fi

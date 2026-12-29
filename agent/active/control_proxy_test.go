@@ -68,9 +68,40 @@ func TestControlProxyParsingAndPersistence(t *testing.T) {
 	if err != nil || got != p {
 		t.Fatal(got, err)
 	}
-	os.WriteFile(path, []byte("broken"), 0600)
-	if _, err := readControlProxy(path); err == nil {
-		t.Fatal("corrupt proxy silently fell back to direct")
+	for _, invalid := range []string{"broken", "null", "{}", "{\"enabled\":null}"} {
+		os.WriteFile(path, []byte(invalid), 0600)
+		if _, err := readControlProxy(path); err == nil {
+			t.Fatal("corrupt proxy silently fell back to direct", invalid)
+		}
+	}
+}
+
+func TestDisabledProxyAllowsPassiveHTTPOnlyWhenDirect(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength != 4 || len(r.TransferEncoding) != 0 {
+			t.Error("sync requires an explicit body length")
+		}
+		io.Copy(w, r.Body)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	profile, output := filepath.Join(dir, "proxy.json"), filepath.Join(dir, "out")
+	p := controlProxy{true, "127.0.0.1", 443, "2022-blake3-aes-128-gcm", base64.StdEncoding.EncodeToString(make([]byte, 16))}
+	if err := atomicJSON(profile, p); err != nil {
+		t.Fatal(err)
+	}
+	post := func() error { return proxyCommand("request", "", profile, server.URL, "", output, 5) }
+	if err := withProxyInput(t, "body", post); err == nil {
+		t.Fatal("proxy accepted an HTTP endpoint")
+	}
+	if err := proxyCommand("disable", "", profile, server.URL, "", "", 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := withProxyInput(t, "body", post); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(output); err != nil || string(data) != "body" {
+		t.Fatal("passive direct request failed", err)
 	}
 }
 
@@ -204,6 +235,9 @@ func TestSS2022ControlIntegration(t *testing.T) {
 						ws.Write(ctx, kind, data)
 					}
 					return
+				}
+				if r.Method == "POST" && (r.ContentLength <= 0 || len(r.TransferEncoding) > 0) {
+					t.Error("server would reject a chunked management request")
 				}
 				io.Copy(w, r.Body)
 			}))

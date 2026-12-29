@@ -4,7 +4,7 @@
 set -u
 umask 077
 
-VERSION="0.7.0"
+VERSION="0.7.1-rc.7"
 BIN="/usr/local/lib/ictl/passive.sh"
 CONF_DIR="/etc/ictl"
 CONF="$CONF_DIR/agent.conf"
@@ -1030,8 +1030,13 @@ send_request() {
     if [ "${PHASE:-}" = ack ]; then limit=5
     else limit="$(sync_time_left "$limit")" || { rm -rf "$d"; echo 000; return; }; fi
   fi
-  code="$(curl -sS --connect-timeout 5 --max-time "$limit" -o "$d/body" -w '%{http_code}' \
-    -H 'Content-Type: text/plain' --data-binary @"$d/req" "$URL" 2>/dev/null)"
+  if [ -e "$CONF_DIR/proxy.json" ] || [ -L "$CONF_DIR/proxy.json" ]; then
+    code="$("${BIN%/*}/control-client" --proxy-action request --conf "$CONF" --server-url "$URL" \
+      --proxy-helper "${BIN%/*}/sslocal" --control-output "$d/body" --control-timeout "$limit" < "$d/req")" || code=000
+  else
+    code="$(curl -q --proxy '' --noproxy '*' -sS --connect-timeout 5 --max-time "$limit" -o "$d/body" -w '%{http_code}' \
+      -H 'Content-Type: text/plain' --data-binary @"$d/req" "$URL" 2>/dev/null)"
+  fi
   if [ "$code" = "200" ]; then
     # 校验响应的 HMAC（绑定本次请求）后解密
     code="bad"

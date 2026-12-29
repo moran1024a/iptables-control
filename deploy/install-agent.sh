@@ -2,7 +2,7 @@
 # Install the explicitly selected release. RC releases never follow /latest.
 set -euo pipefail
 umask 077
-VERSION="0.7.1-rc.6"
+VERSION="0.7.1-rc.7"
 BASE="https://github.com/moran1024a/iptables-control/releases/download/v$VERSION"
 TRUSTED_BASE="$BASE"
 URL='' KEY='' KIND=active PROXY_SET=0 PROXY=''
@@ -21,7 +21,9 @@ done
 [[ "$URL" =~ ^https?://[^[:space:]\"\\]+$ && "$KEY" =~ ^[0-9a-f]{64}$ ]] || { echo '需要有效 --url 与 --key' >&2; exit 1; }
 [[ "$KIND" != active || "$URL" = https://* ]] || { echo '主动 Agent 需要 HTTPS 接入' >&2; exit 1; }
 [ "$(id -u)" = 0 ] || { echo '请使用 sudo bash 运行安装脚本' >&2; exit 1; }
-[ "$PROXY_SET" = 0 ] || [ "$KIND" = active ] || { echo '代理仅支持主动 Agent' >&2; exit 1; }
+if [ "$PROXY_SET" = 1 ] && [ "$PROXY" != off ]; then
+  [[ "$URL" = https://* ]] || { echo '管理代理需要 HTTPS 接入' >&2; exit 1; }
+fi
 tools=(curl openssl ip flock systemctl tar)
 packages=(curl openssl util-linux)
 if [ "$KIND" = active ]; then tools+=(nft ss conntrack); packages+=(nftables iproute2 conntrack); else tools+=(iptables iptables-save iptables-restore ss conntrack); packages+=(iptables iproute2 conntrack); fi
@@ -40,7 +42,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 curl -fSL --connect-timeout 10 --max-time 60 "$TRUSTED_BASE/SHA256SUMS" -o "$work/SHA256SUMS"
 download_files=(manage.sh control.sh)
-if [ "$KIND" = active ] && { [ "$PROXY_SET" = 1 ] || [ -f /etc/ictl/proxy.json ]; }; then
+if { [ "$PROXY_SET" = 1 ] && [ "$PROXY" != off ]; } || [ -e /etc/ictl/proxy.json ] || [ -L /etc/ictl/proxy.json ]; then
   arch="$(uname -m)"; case "$arch" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) echo '代理仅支持 amd64 / arm64' >&2; exit 1 ;; esac
   proxy_binary="ictl-active-linux-$arch"
   download_files+=("$proxy_binary")
@@ -66,6 +68,11 @@ was_active=0
 systemctl is-active --quiet ictl-agent && was_active=1
 [ ! -f /var/lib/ictl/switch-work/transaction ] || cp /var/lib/ictl/switch-work/transaction "$backup/transaction"
 files=(/etc/ictl/agent.conf /usr/local/lib/ictl/manage.sh /usr/local/lib/ictl/control.sh /etc/ictl/proxy.json /usr/local/lib/ictl/control-client)
+# The helper installer never replaces a runnable sslocal. In particular, avoid
+# copying over a running active node's executable during early rollback.
+if [ "$PROXY_SET" = 1 ] && [ "$PROXY" != off ] && [ ! -x /usr/local/lib/ictl/sslocal ]; then
+  files+=(/usr/local/lib/ictl/sslocal)
+fi
 for i in "${!files[@]}"; do
   [ ! -e "${files[$i]}" ] || cp -p "${files[$i]}" "$backup/$i"
 done
@@ -102,9 +109,9 @@ done
 if [ -n "$proxy_binary" ]; then
   install -m 755 "$work/$proxy_binary" /usr/local/lib/ictl/control-client.new
   mv /usr/local/lib/ictl/control-client.new /usr/local/lib/ictl/control-client
-  export ICTL_CONTROL_CLIENT=/usr/local/lib/ictl/control-client ICTL_ACTIVE_PROXY=1
+  export ICTL_CONTROL_CLIENT=/usr/local/lib/ictl/control-client
 fi
-if [ "$PROXY_SET" = 1 ]; then
+if [ "$PROXY_SET" = 1 ] && [ -n "$proxy_binary" ]; then
   if [ "$PROXY" = off ]; then
     "$ICTL_CONTROL_CLIENT" --proxy-action disable
   else

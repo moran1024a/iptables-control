@@ -3,6 +3,7 @@ package main
 // Only Server HTTP/WSS clients use this transport. Forwarding and probe dialers
 // never receive it; sslocal has one fixed destination and no SOCKS/TUN listener.
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -95,14 +96,23 @@ func readControlProxy(path string) (controlProxy, error) {
 	}
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return p, nil
+		if _, linkErr := os.Lstat(path); os.IsNotExist(linkErr) {
+			return p, nil
+		}
 	}
 	if err != nil {
 		return p, errors.New("无法读取代理设置")
 	}
-	if len(data) > 16384 || json.Unmarshal(data, &p) != nil {
+	// A missing or null switch must not silently turn a damaged profile off.
+	var profile struct {
+		controlProxy
+		Enabled *bool `json:"enabled"`
+	}
+	if len(data) > 16384 || json.Unmarshal(data, &profile) != nil || profile.Enabled == nil {
 		return p, errors.New("代理设置损坏，请在本机菜单修复；未回退直连")
 	}
+	p = profile.controlProxy
+	p.Enabled = *profile.Enabled
 	if p.Enabled {
 		return p, p.validate()
 	}
@@ -355,6 +365,9 @@ func proxyCommand(action, conf, path, endpoint, binary, output string, seconds i
 		return errors.New("无效代理操作")
 	}
 	if action != "request" {
+		if _, _, _, err = controlEndpoint(endpoint); err != nil {
+			return err
+		}
 		if err = ensureControlHelper(binary); err != nil {
 			return err
 		}
@@ -364,20 +377,34 @@ func proxyCommand(action, conf, path, endpoint, binary, output string, seconds i
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(seconds)*time.Second)
 	defer cancel()
-	client, closeClient, err := openControlClient(ctx, endpoint, p, binary)
-	if err != nil {
-		return err
-	}
-	defer closeClient()
 	method := http.MethodGet
 	var body io.Reader
 	if action == "request" {
 		method = http.MethodPost
-		body = os.Stdin
+		// The sync endpoint requires Content-Length and rejects chunked POSTs.
+		const maxBody = 8192 // server/settings.py MAX_BODY
+		data, e := io.ReadAll(io.LimitReader(os.Stdin, maxBody+1))
+		if e != nil || len(data) > maxBody {
+			return errors.New("无法读取管理请求或请求过大")
+		}
+		body = bytes.NewReader(data)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return err
+	}
+	var client *http.Client
+	if action == "request" && !p.Enabled && req.URL.Scheme == "http" {
+		// A passive installation can return to plain HTTP after disabling SS.
+		client = &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		defer client.CloseIdleConnections()
+	} else {
+		var closeClient func()
+		client, closeClient, err = openControlClient(ctx, endpoint, p, binary)
+		if err != nil {
+			return err
+		}
+		defer closeClient()
 	}
 	req.Header.Set("Content-Type", "text/plain")
 	response, err := client.Do(req)

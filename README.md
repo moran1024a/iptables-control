@@ -4,7 +4,7 @@
 
 **当前版本为 0.7.0**，支持子账户（到期、流量额度与重置周期）、可视化拓扑、多入口与多目标、权重灾备、订阅、7 天网络质量图和链路诊断。主动节点使用 Go + nftables，被动节点使用 Bash + iptables。
 
-**测试版：0.7.1-rc.6** 支持在「配置 → 更多操作 → 链路配置排序」中按组拖动配置。升级时保留原有顺序，数据库升级至 612，回退需恢复升级前备份。下文安装命令仍使用正式版 0.7.0。
+**测试版：0.7.1-rc.7** 新增被动 Agent 的 SS2022 管理代理。数据库沿用 rc.6 的 612 版，从正式版升级前请备份数据库。下文安装命令仍使用正式版 0.7.0。
 
 [下载版本](https://github.com/moran1024a/iptables-control/releases) · [更新记录](CHANGELOG.md) · [问题反馈](https://github.com/moran1024a/iptables-control/issues)
 
@@ -46,11 +46,13 @@ curl -fsSL https://github.com/moran1024a/iptables-control/releases/download/v0.7
 
 请在云安全组和系统防火墙中放行转发使用的 TCP／UDP 端口。
 
-**主动 Agent 管理代理**：可在接入命令的 `--kind active` 后追加 `--proxy 'ss://…'`，支持 SS2022 AES-128、AES-256 和 ChaCha20。安装器和代理组件首次下载仍需访问 GitHub；此参数用于代理 Agent 与服务端的通信。
+**SS2022 管理代理**（被动节点需 0.7.1-rc.7 或更高版本）
 
-安装后运行 `sudo ictl --proxy-settings`，可设置、修改、开启或关闭代理，输入的密钥不回显。新设置验证成功后保存，失败保留原设置；代理故障不会自动改为直连。重装不填写参数会保留设置，`--proxy off` 显式关闭；切换被动模式后关闭代理。
+- 安装时在接入命令的 `--kind 'active'` 或 `--kind 'passive'` 后、最后一个 `)` 前加上 `--proxy 'ss://…'`。也可在节点运行 `sudo ictl --proxy-settings` 设置、修改或开关代理，密钥输入不回显。支持 AES-128、AES-256 和 ChaCha20，接入地址需使用 HTTPS。
+- 新设置通过连接测试后才保存。重装不传参数会保留设置，传 `--proxy off` 可恢复直连。旧节点请先在原模式运行 `sudo ictl --update`，再切换模式以保留代理状态。
+- 被动节点仅在同步、回执、诊断上报或更新等管理请求期间使用代理。代理故障不会自动直连。UDP 唤醒仍由服务端直发，白名单填写服务端实际出口 IP。业务转发和探测走原路径。
 
-代理仅用于管理长连接、配置同步和服务端组件下载，转发流量、质量探测和系统网络保持原路径。按需使用 [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust) 的 `sslocal`（MIT），不建立透明代理、不改全局代理或路由。
+首次配置需能访问 GitHub 下载管理客户端和 [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust) 的 `sslocal`，并准备好 `tar` 和 `xz`。若旧节点已无法直连面板，可使用新版接入命令追加 `--proxy` 重新接入。
 
 ### 单机脚本
 
@@ -208,7 +210,7 @@ VLESS 和 Trojan 本身不加密，HTTP 回源时 CDN 到节点一段为明文�
 | 节点菜单 | `sudo ictl` |
 | 手动同步／更新程序 | `sudo ictl --sync` / `sudo ictl --update` |
 | 修改节点接入信息 | `sudo ictl --credentials` |
-| 主动 Agent 管理代理 | `sudo ictl --proxy-settings` |
+| Agent 管理代理 | `sudo ictl --proxy-settings` |
 | 查看 Agent 日志 | `sudo journalctl -u ictl-agent -n 100 --no-pager` |
 | 查看隧道转发日志 | `sudo journalctl -u ictl-xray -n 100 --no-pager` |
 | 查看服务端日志 | `docker logs --tail 100 ictl-server` |

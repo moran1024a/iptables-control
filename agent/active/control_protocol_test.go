@@ -48,6 +48,9 @@ func TestControlRequestsAndTrafficWithHTTP2Server(t *testing.T) {
 			}
 			uploads.Add(1)
 		} else {
+			if r.Method == "POST" && (r.ContentLength <= 0 || len(r.TransferEncoding) != 0) {
+				t.Error("server would reject the management POST")
+			}
 			io.Copy(io.Discard, r.Body)
 		}
 		io.WriteString(w, r.Proto)
