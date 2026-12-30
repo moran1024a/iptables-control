@@ -251,3 +251,13 @@ CREATE INDEX configurations_topology ON configurations(topology_id);
 CREATE INDEX probe_sample_age ON probe_samples(slot);
 CREATE UNIQUE INDEX probe_binding_current ON probe_bindings(scope,owner_id,section,protocol) WHERE ended IS NULL;
 CREATE INDEX probe_binding_history ON probe_bindings(scope,owner_id,section,protocol,started);
+
+CREATE TABLE IF NOT EXISTS node_relays (
+ node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+ ingress TEXT NOT NULL, host TEXT NOT NULL, listen TEXT NOT NULL, port INTEGER NOT NULL,
+ egress TEXT NOT NULL, source TEXT NOT NULL,
+ state TEXT NOT NULL DEFAULT 'pending', error TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS relay_clients (
+ node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+ relay_id INTEGER REFERENCES node_relays(node_id),
+ applied_id INTEGER REFERENCES node_relays(node_id));

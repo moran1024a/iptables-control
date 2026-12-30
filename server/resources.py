@@ -14,6 +14,7 @@ import node_visibility
 import node_tags
 import node_sync
 import quotas
+import relays
 import configurations
 import external_configurations
 import execution
@@ -68,6 +69,10 @@ class Resources:
         return accounts.delete(conn, body, ident)
 
     def node_brief(self, conn, n, now):
+        route = relays.view(conn, n)
+        if "relay" in route and n["connection_state"] == "connected" and (
+                "management_relay" not in (agent_v3.node_capabilities(n) or ())):
+            route["relay"].update(state="error", error="请升级主动 Agent 以启用中继")
         return {
             "id": n["id"],
             "kind": n["kind"],
@@ -92,6 +97,7 @@ class Resources:
             "backend": n["backend"],
             "connection_state": n["connection_state"],
             "quality_port": n["quality_port"],
+            **route,
             "wake_enabled": bool(n["wake_enabled"]),
             "wake_port": n["wake_port"],
             "wake": wake.summary(conn, n),
@@ -155,6 +161,7 @@ class Resources:
         conn.execute("UPDATE nodes SET weight=? WHERE id=?", (validation.check_weight(body.get("weight", 0)), node_id))
         node_tags.assign(conn, node_id, body.get("tag_ids", []))
         self.set_wake(conn, body, database.get_node(conn, cur.lastrowid), mode)
+        relays.save(conn, database.get_node(conn, node_id), body)
         return {"id": cur.lastrowid}
 
     def set_wake(self, conn, body, node, mode):
@@ -306,7 +313,7 @@ class Resources:
         if tunnel_port and mode != "active":
             raise errors.UserError("节点启用了隧道转发，请先停用后再切换为被动模式", "desired_mode")
         extra_ports = [
-            p for p in forwarding.reserved(conn, node_id) if not validation.in_ports(p, ranges)
+            p for p in forwarding.reserved(conn, node_id, include_relay=False) if not validation.in_ports(p, ranges)
         ]
         if extra_ports:
             raise errors.UserError(
@@ -335,6 +342,7 @@ class Resources:
             "UPDATE nodes SET name = ?, note = ?, addr = ?, ports = ? WHERE id = ?",
             (name, note, addr, validation.format_ports(ranges), node_id),
         )
+        relays.save(conn, database.get_node(conn, node_id), body)
         if group_id != n["group_id"]:
             database.move_group(conn, "nodes", node_id, group_id)
         if addr != n["addr"]:
@@ -389,6 +397,7 @@ class Resources:
     @node_sync.track_mutation
     def api_node_del(self, conn, body, node_id):
         n = database.get_node(conn, node_id)
+        relays.ensure_unused(conn, node_id)
         force = self.query.get("force") == ["1"]
         if force:
             # A node lost for good can never confirm its cleanup. Abandon that

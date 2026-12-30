@@ -60,6 +60,17 @@ fetch_component() { if [ "$1" = manage.sh ]; then cp "$CASE_ROOT/manager" "$3"; 
     def run_manager(self,code='perform_sync'):
         return subprocess.run(['bash','-c',self.setup+'\n'+code],env=self.env,text=True,capture_output=True,timeout=10)
 
+    def test_unavailable_relay_never_falls_back_to_curl(self):
+        (self.root / "lib/agent-kind").write_text("passive\n")
+        (self.root / "etc/relay.conf").write_text("2:1@192.0.2.1:3322\n")
+        result = self.run_manager(r'''
+curl() { echo direct >> "$CASE_ROOT/direct"; }
+if control_post "$CASE_ROOT/mode" "$CASE_ROOT/out" 5; then exit 1; fi
+RELAY_OVERRIDE=direct control_post "$CASE_ROOT/mode" "$CASE_ROOT/out" 5
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "direct").read_text().splitlines(), ["direct"])
+
     def test_component_download_resumes_at_last_verified_chunk(self):
         payload = bytes(range(256)) * 1025
         artifact = self.root / "artifact"
@@ -127,72 +138,52 @@ esac
         self.assertEqual(log,(self.root/'tools.log').read_text())
         (self.root/'lib/agent-kind').write_text('passive')
         client.rename(self.root/'pkg/control-client')
-        (self.root/'fail-proxy').unlink()
         (self.root/'proxy.log').unlink()
-        for choice, action in (('1\nss://secret\n','set'), ('3\n','disable'), ('2\n','enable')):
-            result = subprocess.run(['bash','-c',self.setup+'\nproxy_settings'],env=self.env,
-                                    input=choice,text=True,capture_output=True)
-            self.assertEqual(result.returncode,0,result.stderr)
-            self.assertIn('--proxy-action '+action,(self.root/'proxy.log').read_text())
+        result = self.run_manager('proxy_settings <<< 3')
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('只有主动',result.stderr)
+        self.assertFalse((self.root/'proxy.log').exists())
         self.assertEqual(log,(self.root/'tools.log').read_text())
 
-    def test_passive_menu_bootstraps_verified_client_only_on_demand(self):
+    def test_only_active_menu_offers_proxy_settings(self):
+        (self.root/'pkg/control.sh').touch()
+        setup = 'id() { echo 0; }; read_identity() { :; }; '
+        for kind in ('passive','active'):
+            (self.root/'lib/agent-kind').write_text(kind)
+            result = self.run_manager(setup+'main <<< 0')
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual('管理代理' in result.stdout,kind=='active')
+            result = self.run_manager(setup+'main --help')
+            self.assertEqual('--proxy-settings' in result.stderr,kind=='active')
         (self.root/'lib/agent-kind').write_text('passive')
-        curl = self.root/'bin/curl'
-        curl.write_text('''#!/bin/bash
-echo "$*" >> "$CASE_ROOT/downloads"
-out="${!#}"
-if [[ "$out" = */SHA256SUMS ]]; then
-  hash="$(sha256sum "$CASE_ROOT/target" | cut -d' ' -f1)"
-  echo "$hash  ictl-active-linux-amd64" > "$out"
-elif [ -e "$CASE_ROOT/corrupt" ]; then echo corrupted > "$out"
-else cp "$CASE_ROOT/target" "$out"; fi
-''')
-        curl.chmod(0o755)
-        client = self.root/'pkg/control-client'
-        setup = f'source "{ROOT}/agent/control.sh"\n'
-        for choice in ('0','3'):
-            self.assertEqual(self.run_manager(setup+f'proxy_settings <<< {choice}').returncode,0)
-        self.assertFalse((self.root/'downloads').exists())
-        command = setup + r"proxy_settings <<< $'1\nss://test-key'"
-        (self.root/'corrupt').touch()
-        self.assertNotEqual(self.run_manager(command).returncode,0)
-        self.assertFalse(client.exists())
-        (self.root/'corrupt').unlink()
-        result = self.run_manager(command)
-        self.assertEqual(result.returncode,0,result.stderr)
-        self.assertEqual(client.read_bytes(),(self.root/'target').read_bytes())
-        self.assertFalse(list((self.root/'pkg').glob('.control-*')))
-        self.assertFalse((self.root/'tools.log').exists())
-        self.assertNotIn('test-key',(self.root/'downloads').read_text())
-        client.write_text('#!/bin/bash\necho old-version\n')
-        result = self.run_manager(command)
-        self.assertEqual(result.returncode,0,result.stderr)
-        self.assertEqual(client.read_bytes(),(self.root/'target').read_bytes())
+        for action in ('--proxy-settings','<<< 7'):
+            result = self.run_manager(setup+'main '+action)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('只有主动',result.stderr)
 
-    def test_proxy_transport_never_falls_back_and_survives_mode_handover(self):
+    def test_proxy_transport_is_active_only_and_never_falls_back(self):
         self.existing()
         (self.root/'etc/proxy.json').write_text('{"enabled":true}')
         client = self.root/'pkg/active'
         client.write_text('#!/bin/bash\necho proxy >> "$CASE_ROOT/requests"\nexit 7\n')
         curl = self.root/'bin/curl'
-        curl.write_text('#!/bin/bash\necho direct >> "$CASE_ROOT/requests"\n'); curl.chmod(0o755)
+        curl.write_text('''#!/bin/bash
+[[ "$1" = -q && "$2" = --proxy && -z "$3" && "$4" = --noproxy && "$5" = '*' ]] || exit 8
+echo direct >> "$CASE_ROOT/requests"
+''')
+        curl.chmod(0o755)
         (self.root/'request').write_text('encrypted request')
         code = 'control_post "$CASE_ROOT/request" "$CASE_ROOT/response" 5'
-        result = self.run_manager(code)
-        self.assertEqual(result.returncode,7,result.stderr)
-        self.assertEqual((self.root/'requests').read_text(),'proxy\n')
+        self.assertEqual(self.run_manager(code).returncode,7)
+        self.assertEqual(self.run_manager('TARGET=passive; '+code).returncode,0)
         client.rename(self.root/'pkg/control-client')
         (self.root/'lib/agent-kind').write_text('passive')
-        result = self.run_manager('FROM=active; '+code)
-        self.assertEqual(result.returncode,7,result.stderr)
-        self.assertEqual((self.root/'requests').read_text(),'proxy\nproxy\n')
-        result = self.run_manager(code)
-        self.assertEqual(result.returncode,7,result.stderr)
-        self.assertEqual((self.root/'requests').read_text(),'proxy\nproxy\nproxy\n')
-        (self.root/'pkg/control-client').unlink()
-        self.assertNotEqual(self.run_manager(code).returncode,0)
-        self.assertNotIn('direct',(self.root/'requests').read_text())
+        for state in ('', 'FROM=active TARGET=passive; ', 'TARGET=active; '):
+            self.assertEqual(self.run_manager(state+code).returncode,0)
+        self.env.update(ICTL_CONTROL_CLIENT=str(self.root/'pkg/control-client'))
+        self.assertEqual(self.run_manager('TARGET=passive; '+code).returncode,0)
+        self.assertEqual(self.run_manager('TARGET=active; '+code).returncode,7)
+        self.assertEqual((self.root/'requests').read_text().splitlines(),['proxy']+['direct']*5+['proxy'])
 
     def test_new_manager_ignores_old_control_transport(self):
         # An old updater replaces manage.sh but leaves its old control.sh behind.
@@ -207,15 +198,88 @@ printf 'info' | control_request "$CASE_ROOT/response"
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual((self.root/'requests').read_text(),'explicit-transport\n')
 
-    def test_switch_to_passive_keeps_request_client_and_proxy(self):
+    def test_switch_to_passive_does_not_copy_active_client(self):
         self.existing()
-        (self.root/'etc/proxy.json').write_text('{"enabled":true}')
+        profile = self.root/'etc/proxy.json'
+        profile.write_text('{"enabled":true}')
+        (self.root/'fail-commit').touch()
+        self.assertNotEqual(self.run_manager().returncode,0)
+        self.assertTrue(profile.exists())
+        self.assertTrue((self.root/'pkg/active').exists())
+        (self.root/'fail-commit').unlink()
         result = self.run_manager()
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertNotIn('--proxy-action disable',(self.root/'backend.log').read_text())
-        self.assertEqual((self.root/'etc/proxy.json').read_text(),'{"enabled":true}')
-        self.assertTrue((self.root/'pkg/control-client').exists())
+        self.assertFalse((self.root/'pkg/control-client').exists())
         self.assertFalse((self.root/'pkg/active').exists())
+
+    def use_passive_helper(self):
+        # Run the actual upgrade hooks with relocated paths and mock kernel calls.
+        helper = self.root/'passive-helper'
+        helper.write_text('ICTL_LIBRARY=1 source "' + str(ROOT/'agent/passive.sh') + r'''"
+LIB="$CASE_ROOT/lib" CONF_DIR="$CASE_ROOT/etc" BIN="$CASE_ROOT/pkg/passive.sh"
+CONF="$CONF_DIR/agent.conf"
+need_root() { :; }
+owned_snapshot() { echo snapshot; }
+with_lock() { :; }
+restore_cached_owned() { :; }
+exchange() {
+  cat >> "$CASE_ROOT/direct.log"
+  [ ! -e "$CASE_ROOT/direct-unreachable" ]
+}
+main "$@"
+''')
+        self.setup += '''
+fetch_component() {
+  case "$1" in
+    manage.sh) cp "$CASE_ROOT/manager" "$3" ;;
+    passive.sh) cp "$CASE_ROOT/passive-helper" "$3" ;;
+    *) cp "$CASE_ROOT/target" "$3" ;;
+  esac
+}
+'''
+        (self.root/'etc/agent.conf').write_text('URL=https://example.invalid/sync\nKEY='+'ab'*32+'\n')
+        (self.root/'lib/agent-kind').write_text('passive')
+        (self.root/'etc/proxy.json').write_text('legacy')
+
+    def test_legacy_passive_without_direct_access_can_still_wake_after_aborted_update(self):
+        self.use_passive_helper()
+        (self.root/'direct-unreachable').touch()
+        (self.root/'pkg/passive.sh').write_text('old agent')
+        result = self.run_manager('UPDATE_ONLY=1 perform_sync')
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('无法直连',result.stderr)
+        self.assertIn('manage=info',(self.root/'direct.log').read_text())
+        self.assertIn('abort',(self.root/'backend.log').read_text())
+        self.assertFalse((self.root/'lib/switch-work/transaction').exists())
+        self.assertEqual((self.root/'etc/proxy.json').read_text(),'legacy')
+        self.assertEqual((self.root/'pkg/passive.sh').read_text(),'old agent')
+        self.assertIn('start ictl-agent',(self.root/'tools.log').read_text())
+
+    def test_switch_to_active_does_not_reuse_passive_proxy(self):
+        self.use_passive_helper()
+        (self.root/'mode').write_text('active')
+        files = [self.root/'etc/proxy.json',self.root/'pkg/control-client',self.root/'pkg/sslocal']
+        for path in files:
+            path.write_text('legacy')
+        (self.root/'fail-apply').touch()
+        self.assertNotEqual(self.run_manager().returncode,0)
+        self.assertTrue(all(path.read_text()=='legacy' for path in files))
+        (self.root/'fail-apply').unlink()
+        result = self.run_manager()
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertFalse(any(path.exists() for path in files))
+
+    def test_switch_to_active_keeps_explicit_proxy(self):
+        self.use_passive_helper()
+        (self.root/'mode').write_text('active')
+        (self.root/'direct-unreachable').touch()
+        (self.root/'etc/proxy.json').write_text('explicit')
+        self.env.update(ICTL_CONTROL_CLIENT=str(self.root/'target'))
+        result = self.run_manager('perform_sync active')
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertFalse((self.root/'direct.log').exists())
+        self.assertEqual((self.root/'etc/proxy.json').read_text(),'explicit')
 
     def test_proxy_bootstrap_uploads_old_agent_statistics_without_direct_connection(self):
         self.existing()

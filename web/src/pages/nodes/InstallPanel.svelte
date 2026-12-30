@@ -19,8 +19,8 @@
   let { detail, hero = false, revealed = $bindable(false) }: Props = $props();
   const node = $derived(detail.node);
   const url = $derived(syncUrl(detail.public_url, detail.sync_path, location.origin));
-  const command = $derived(installCommand(detail.installer_url, url, node.key, node.desired_mode));
-  const masked = $derived(installCommand(detail.installer_url, url, KEY_MASK, node.desired_mode));
+  const command = $derived(installCommand(detail.installer_url, url, node.key, node.desired_mode, node.relay_route));
+  const masked = $derived(installCommand(detail.installer_url, url, KEY_MASK, node.desired_mode, node.relay_route));
   const insecure = $derived(node.desired_mode === 'active' && !url.startsWith('https://'));
 </script>
 

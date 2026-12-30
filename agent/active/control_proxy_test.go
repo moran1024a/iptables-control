@@ -76,32 +76,18 @@ func TestControlProxyParsingAndPersistence(t *testing.T) {
 	}
 }
 
-func TestDisabledProxyAllowsPassiveHTTPOnlyWhenDirect(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.ContentLength != 4 || len(r.TransferEncoding) != 0 {
-			t.Error("sync requires an explicit body length")
-		}
-		io.Copy(w, r.Body)
-	}))
-	defer server.Close()
+func TestManagementRequestAlwaysRequiresHTTPS(t *testing.T) {
 	dir := t.TempDir()
 	profile, output := filepath.Join(dir, "proxy.json"), filepath.Join(dir, "out")
-	p := controlProxy{true, "127.0.0.1", 443, "2022-blake3-aes-128-gcm", base64.StdEncoding.EncodeToString(make([]byte, 16))}
-	if err := atomicJSON(profile, p); err != nil {
-		t.Fatal(err)
-	}
-	post := func() error { return proxyCommand("request", "", profile, server.URL, "", output, 5) }
-	if err := withProxyInput(t, "body", post); err == nil {
-		t.Fatal("proxy accepted an HTTP endpoint")
-	}
-	if err := proxyCommand("disable", "", profile, server.URL, "", "", 5); err != nil {
-		t.Fatal(err)
-	}
-	if err := withProxyInput(t, "body", post); err != nil {
-		t.Fatal(err)
-	}
-	if data, err := os.ReadFile(output); err != nil || string(data) != "body" {
-		t.Fatal("passive direct request failed", err)
+	post := func() error { return proxyCommand("request", "", profile, "http://example.invalid", "", output, 5) }
+	for _, enabled := range []bool{true, false} {
+		p := controlProxy{enabled, "127.0.0.1", 443, "2022-blake3-aes-128-gcm", base64.StdEncoding.EncodeToString(make([]byte, 16))}
+		if err := atomicJSON(profile, p); err != nil {
+			t.Fatal(err)
+		}
+		if err := withProxyInput(t, "body", post); err == nil || !strings.Contains(err.Error(), "HTTPS") {
+			t.Fatalf("enabled=%t: expected an HTTPS error, got %v", enabled, err)
+		}
 	}
 }
 
@@ -297,6 +283,11 @@ func TestSS2022ControlIntegration(t *testing.T) {
 			if string(body) != "control-body" || response.ProtoMajor != 1 {
 				t.Fatal(string(body), response.Proto)
 			}
+			m := managementRelay{agent: &Agent{url: server.URL + "/sync", key: "active"}, client: client, proxied: true}
+			policy := &relayPolicy{id: 1, client: client}
+			if reply, err := m.forward(ctx, policy, 2, "192.0.2.2", []byte("c2VhbGVk")); err != nil || string(reply) != "c2VhbGVk" {
+				t.Fatal("relayed sync through the active control proxy", err)
+			}
 			ws, _, err := websocket.Dial(ctx, "wss"+strings.TrimPrefix(server.URL, "https")+"/ws", &websocket.DialOptions{HTTPClient: client})
 			if err != nil {
 				t.Fatal(err)
@@ -363,6 +354,9 @@ func TestSS2022ControlIntegration(t *testing.T) {
 			client.CloseIdleConnections()
 			broken, cancelBroken := context.WithTimeout(ctx, time.Second)
 			defer cancelBroken()
+			if _, err := m.forward(broken, policy, 2, "192.0.2.2", []byte("c2VhbGVk")); err == nil {
+				t.Fatal("relayed sync bypassed the failed control proxy")
+			}
 			req, _ = http.NewRequestWithContext(broken, "GET", server.URL, nil)
 			if response, err = client.Do(req); err == nil {
 				response.Body.Close()

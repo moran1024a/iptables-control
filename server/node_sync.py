@@ -6,6 +6,7 @@ import forwarding
 import lifecycle
 import node_state
 import settings
+import relays
 import wake
 
 OP_TTL = 600
@@ -109,6 +110,10 @@ def sync(conn, node, fields, source_ip, now=None, *, observe=True, observe_only=
         raise errors.UserError("无效同步阶段")
     if source == "wake" and phase != "ack" and not wake.authorized(conn, node, fields, now):
         return {"proto": "2", "action": "pause", "mode": "passive"}
+    if phase == "begin" and fields.get("relay_v") == "1" and node["desired_mode"] == "passive":
+        link = relays.binding(conn, node["id"])
+        if link and link["relay_id"] != link["applied_id"]:
+            return {"proto": "2", "action": "relay"}
     if observe:
         observe_report(conn, node, fields, source_ip, now, health, err, skew, agent, proto)
     if observe_only:

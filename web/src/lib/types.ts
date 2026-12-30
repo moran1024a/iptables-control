@@ -38,6 +38,7 @@ export type NodeSummary = Pick<NodeBrief, 'id' | 'name' | 'note' | 'weight' | 't
   bar: NodeBar;
   manual_required?: boolean;
   err?: string;
+  relay?: NodeBrief['relay'];
   wake?: NodeBrief['wake'];
   traffic_quota?: TrafficQuota | null;
   addresses_hidden?: boolean;
@@ -63,6 +64,11 @@ export interface NodeBrief {
   backend: string;                                     // 'iptables' | 'nftables'
   connection_state: 'unknown' | 'connected' | 'disconnected' | 'paused';
   quality_port: number;                                // UDP probe port, 0 = probing disabled (default 33445)
+  relay?: { ingress: string; egress: string; host: string; port: number; members: number[]; state: 'offline' | 'pending' | 'ready' | 'error'; error: string };
+  relay_id?: number | null;
+  relay_name?: string;
+  relay_route?: string;
+  relay_pending?: boolean;
   wake_enabled: boolean; wake_port: number;            // remote wake, only meaningful for passive nodes
   wake: null | { state: 'waiting' | 'confirmed' | 'failed' | 'timeout'; error: string; started: Epoch; attempts: number; generation: number };
 }
@@ -84,6 +90,8 @@ export interface NodeCreate {
   addresses?: NodeAddressInput[];  // default []: server creates primary "main" from addr
   weight?: number;                 // integer -100000..100000 (strings rejected)
   tag_ids?: number[];
+  relay?: { ingress: string; egress: string; port: number | null } | null;
+  relay_id?: number | null;
   wake_enabled?: boolean;          // must be a real boolean; forced false unless passive
   wake_port?: number;              // 0 or 1..65535; required non-zero when enabled; must not collide with forwards
 }

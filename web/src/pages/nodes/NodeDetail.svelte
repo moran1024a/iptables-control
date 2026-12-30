@@ -77,14 +77,14 @@
 
   // ---- edit ----
   let formOpen = $state(false);
-  let catalogue = $state.raw<Pick<NodesList, 'groups' | 'tags'>>({ groups: [], tags: [] });
+  let catalogue = $state.raw<Pick<NodesList, 'groups' | 'tags' | 'nodes'>>({ groups: [], tags: [], nodes: [] });
   async function edit() {
     if (busy) return;
     busy = 'edit';
     try {
       // Groups and the tag catalogue only come with the list; refresh the node too so the form starts from current values.
       const [list] = await Promise.all([get<NodesList>('nodes'), poll.refresh()]);
-      catalogue = { groups: list.groups, tags: list.tags };
+      catalogue = list;
       formOpen = true;
     } catch (err) {
       toast.error(errorMessage(err));
@@ -306,6 +306,23 @@
       </p>
     {/if}
 
+    {#if node.relay || node.relay_route}
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border bg-surface px-3 py-2 text-xs">
+        <span class="font-medium">管理中继</span>
+        {#if node.relay}
+          {@const r = node.relay}
+          <span class="font-mono">{r.host}:{r.port}</span>
+          <span class="text-fg-muted">已绑定 {r.members.length} 台</span>
+          <span class={r.state === 'error' ? 'text-danger-text' : 'text-fg-muted'}>
+            {r.error || ({ offline: '未连接', pending: '等待 Agent 确认', ready: '监听中', error: '启动失败' })[r.state]}
+          </span>
+        {:else}
+          <span>{node.relay_name || '直连 Server'}</span>
+          {#if node.relay_pending}<span class="text-fg-muted">等待同步确认</span>{/if}
+        {/if}
+      </div>
+    {/if}
+
     {#if !ready && node.status !== 'deleting'}
       <InstallPanel {detail} hero bind:revealed />
     {/if}
@@ -370,7 +387,7 @@
     </div>
   </Page>
 
-  <NodeForm bind:open={formOpen} {node} groups={catalogue.groups} tags={catalogue.tags} onsaved={() => void poll.refresh()} />
+  <NodeForm bind:open={formOpen} {node} nodes={catalogue.nodes} groups={catalogue.groups} tags={catalogue.tags} onsaved={() => void poll.refresh()} />
   <KeyDialog bind:open={keyOpen} key={newKey} name={node.name} />
   {#if canDiagnose}
     <DiagnosticsDialog bind:open={diagnosticsOpen} nodeId={id} nodeName={node.name} rules={detail.rules} />

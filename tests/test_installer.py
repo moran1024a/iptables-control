@@ -151,15 +151,29 @@ class InstallerTests(unittest.TestCase):
 
 
 class AgentInstallerTests(unittest.TestCase):
+    def test_passive_rejects_proxy_options_before_install(self):
+        for value in ('ss://secret@host:1234','off'):
+            result = subprocess.run(['bash',str(ROOT/'deploy/install-agent.sh'),'--proxy',value,'--kind','passive'],
+                                    capture_output=True,text=True)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('被动 Agent 支持直连或管理中继',result.stderr)
+            self.assertNotIn('secret',result.stderr)
+
+    def test_relay_requires_a_passive_installation_and_valid_address(self):
+        for kind, route in (("active", "2:1@192.0.2.1:3322"), ("passive", "https://example.org")):
+            result = subprocess.run(["bash", str(ROOT/"deploy/install-agent.sh"), "--relay", route, "--kind", kind],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("中继接入参数", result.stderr)
+
     def test_proxy_preservation_disable_and_install_failure_rollback(self):
         import hashlib
         for kind, scenario, extra, fail in (
             ('active','preserve', [], False), ('active','disable', ['--proxy','off'], False),
             ('active','rollback', ['--proxy','ss://test-secret@proxy:443'], True),
-            ('passive','preserve', [], False), ('passive','disable', ['--proxy','off'], False),
-            ('passive','setup', ['--proxy','ss://test-secret@proxy:443'], False),
-            ('passive','rollback', ['--proxy','ss://test-secret@proxy:443'], True),
-            ('passive','direct', [], False), ('passive','direct', ['--proxy','off'], False),
+            ('active','setup', ['--proxy','ss://test-secret@proxy:443'], False),
+            ('passive','direct', [], False), ('passive','legacy', [], False),
+            ('active','legacy', [], False), ('active','legacy', ['--proxy','off'], False),
         ):
             with self.subTest(kind=kind, scenario=scenario), tempfile.TemporaryDirectory() as directory:
                 root=Path(directory)
@@ -167,6 +181,7 @@ class AgentInstallerTests(unittest.TestCase):
                 key='ab'*32
                 identity=f'URL=https://old.invalid/sync\nKEY={key}\nAUTO_UPDATE=0\n'
                 (root/'etc/agent.conf').write_text(identity)
+                (root/'lib/agent-kind').write_text('passive' if scenario=='legacy' else kind)
                 original_proxy='{"enabled":true,"password":"saved-secret"}\n'
                 if scenario not in ('direct','setup'):
                     (root/'etc/proxy.json').write_text(original_proxy)
@@ -196,6 +211,7 @@ for arg in "$@"; do
   if [ "${prev:-}" = -o ]; then output="$arg"; fi
   prev="$arg"
 done
+echo "$file" >> "$CASE_ROOT/downloads"
 cp "$CASE_ROOT/assets/$file" "$output"
 ''');curl.chmod(0o755)
                 source=(ROOT/'deploy/install-agent.sh').read_text()
@@ -206,6 +222,14 @@ cp "$CASE_ROOT/assets/$file" "$output"
                     env={**os.environ,'CASE_ROOT':directory,'PATH':str(root/'bin')+':'+os.environ['PATH']},
                     capture_output=True,text=True,timeout=10)
                 self.assertEqual(result.returncode,42 if fail else 0,result.stderr)
+                downloads = (root/'downloads').read_text().splitlines()
+                self.assertEqual(binary in downloads,kind=='active' and scenario!='legacy')
+                if scenario=='legacy':
+                    # The stub manager never commits, so rollback files must still be intact.
+                    self.assertEqual((root/'etc/proxy.json').read_text(),original_proxy)
+                    self.assertEqual((root/'pkg/control-client').read_text(),'previous client')
+                    self.assertFalse((root/'proxy.log').exists())
+                    continue
                 if scenario=='direct':
                     self.assertFalse((root/'etc/proxy.json').exists())
                     self.assertFalse((root/'pkg/control-client').exists())

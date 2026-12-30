@@ -3,7 +3,8 @@
   import { patch, post } from '$lib/api';
   import { FormState, snapshot } from '$lib/form.svelte';
   import { toast } from '$lib/toast.svelte';
-  import type { Group, NodeCreate, NodeCreated, NodeDetail, NodeEdited, Tag } from '$lib/types';
+  import type { Group, NodeCreate, NodeCreated, NodeDetail, NodeEdited, NodeSummary, Tag } from '$lib/types';
+  import { AUTO } from '$lib/types';
   import Alert from '$ui/Alert.svelte';
   import Checkbox from '$ui/Checkbox.svelte';
   import Disclosure from '$ui/Disclosure.svelte';
@@ -22,14 +23,15 @@
     /** Edit this node; omit to create one. */
     node?: NodeDetail['node'] | null;
     groups: Group[];
+    nodes: NodeSummary[];
     tags: Tag[];
     /** Called after a successful save with the node id. */
     onsaved: (id: number) => void;
   };
-  let { open = $bindable(false), node = null, groups, tags, onsaved }: Props = $props();
+  let { open = $bindable(false), node = null, nodes, groups, tags, onsaved }: Props = $props();
 
   const MORE_FIELDS = ['note', 'ports', 'quality_port', 'wake_enabled', 'wake_port'];
-  const form = new FormState(['name', 'group_id', 'tag_ids', 'weight', 'desired_mode', 'addr', 'addresses', ...MORE_FIELDS]);
+  const form = new FormState(['name', 'group_id', 'tag_ids', 'weight', 'desired_mode', 'addr', 'addresses', 'relay', 'relay_id', ...MORE_FIELDS]);
 
   type Values = {
     name: string;
@@ -41,6 +43,11 @@
     note: string;
     ports: string;
     quality_port: number | null;
+    relay_id: number;
+    relay_enabled: boolean;
+    relay_port: number | null;
+    relay_ingress: string;
+    relay_egress: string;
     wake_enabled: boolean;
     wake_port: number | null;
   };
@@ -54,6 +61,7 @@
     note: '',
     ports: '10000-65535',
     quality_port: 33445,
+    relay_id: 0, relay_enabled: false, relay_port: null, relay_ingress: '', relay_egress: AUTO,
     wake_enabled: false,
     wake_port: 0,
   });
@@ -79,6 +87,11 @@
             note: node.note,
             ports: node.ports,
             quality_port: node.quality_port,
+            relay_id: node.relay_id ?? 0,
+            relay_enabled: !!node.relay,
+            relay_port: node.relay?.port ?? null,
+            relay_ingress: node.relay?.ingress ?? '',
+            relay_egress: node.relay?.egress ?? AUTO,
             wake_enabled: node.wake_enabled,
             wake_port: node.wake_port,
           }
@@ -93,6 +106,11 @@
   });
 
   const passive = $derived(v.desired_mode === 'passive');
+  const bound = $derived(node?.relay?.members.length ?? 0);
+  const relayNodes = $derived(nodes.filter((n) => n.relay && n.id !== node?.id && n.desired_mode === 'active' && n.status !== 'deleting'));
+  const relayAddresses = $derived(v.rows.map((a) => ({
+    value: a.id, label: [a.primary ? '主 IP' : a.name || '副 IP', a.host].filter(Boolean).join(' · '),
+  })));
   const modeChanged = $derived(!!node && v.desired_mode !== node.desired_mode);
   const primaryId = $derived(v.rows.find((row) => row.primary)?.id ?? '');
   // The server reports a bad primary address as `addr`; show it on that row.
@@ -159,6 +177,10 @@
       ports: v.ports,
       desired_mode: v.desired_mode,
       quality_port: v.quality_port ?? 0,
+      relay_id: passive && v.relay_id ? v.relay_id : null,
+      relay: !passive && v.relay_enabled
+        ? { ingress: v.relay_ingress || primary.id, egress: v.relay_egress, port: v.relay_port ?? null }
+        : null,
       // Wake only exists for passive nodes; the server forces it off otherwise.
       wake_enabled: passive && v.wake_enabled,
       wake_port: isPort(v.wake_port) ? (v.wake_port as number) : 0,
@@ -253,6 +275,51 @@
       </div>
       <AddressEditor bind:rows={v.rows} network={node?.network} errors={shownRowErrors} bind:advanced error={form.errors.addresses} />
     </section>
+
+    {#if passive}
+      <Field label="管理中继" error={form.errors.relay_id} hint={v.relay_id ? '仅允许本节点主 IP 接入。UDP 唤醒仍由服务端直发。' : ''}>
+        {#snippet children({ id, invalid })}
+          <Select {id} {invalid} class="w-full" bind:value={v.relay_id} options={[
+            { value: 0, label: '直连 Server' },
+            ...relayNodes.map((n) => ({ value: n.id, label: [n.name, ...n.tags.map((t) => t.name)].join(' · ') })),
+          ]} />
+        {/snippet}
+      </Field>
+      {#if form.errors.relay}<p class="text-xs text-danger-text" role="alert">{form.errors.relay}</p>{/if}
+    {:else}
+      <section class="flex flex-col gap-2">
+        <div class="flex items-center gap-2">
+          <Checkbox bind:checked={v.relay_enabled} disabled={bound > 0}>可作为中继节点</Checkbox>
+          {#if bound}<span class="text-xs text-fg-muted">已绑定 {bound} 台，入口和端口已锁定</span>{/if}
+        </div>
+        {#if v.relay_enabled}
+          <div class="grid gap-2 sm:grid-cols-3">
+            <Field label="中继入口 IP">
+              {#snippet children({ id })}
+                <Select {id} class="w-full" disabled={bound > 0} bind:value={v.relay_ingress}
+                  options={[{ value: '', label: '使用主 IP' }, ...relayAddresses]} />
+              {/snippet}
+            </Field>
+            <Field label="中继出口 IP">
+              {#snippet children({ id })}
+                <Select {id} class="w-full" bind:value={v.relay_egress}
+                  options={[{ value: AUTO, label: '系统默认路由' }, ...relayAddresses]} />
+              {/snippet}
+            </Field>
+            <Field label="TCP 监听端口">
+              {#snippet children({ id })}
+                <Input {id} type="number" disabled={bound > 0} bind:value={v.relay_port} placeholder="自动分配" step={1} />
+              {/snippet}
+            </Field>
+          </div>
+          <p class="text-xs text-fg-muted">所有绑定节点共用此端口。已开启 SS2022 时，实际出口由管理代理决定。</p>
+          {#if bound}
+            <p class="text-xs text-fg-muted">{nodes.filter((n) => node?.relay?.members.includes(n.id)).map((n) => n.name).join('、')}</p>
+          {/if}
+        {/if}
+        {#if form.errors.relay || form.errors.relay_id}<p class="text-xs text-danger-text" role="alert">{form.errors.relay || form.errors.relay_id}</p>{/if}
+      </section>
+    {/if}
 
     <Disclosure title="更多设置" hint="备注、允许端口、探测{passive ? '与远程唤醒' : '端口'}" bind:open={moreOpen} card={false} class="-mx-4 border-t">
       <div class="grid gap-x-4 gap-y-3 px-4 sm:grid-cols-2">

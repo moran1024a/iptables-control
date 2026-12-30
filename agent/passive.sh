@@ -4,7 +4,7 @@
 set -u
 umask 077
 
-VERSION="0.7.1"
+VERSION="0.7.2-rc.2"
 BIN="/usr/local/lib/ictl/passive.sh"
 CONF_DIR="/etc/ictl"
 CONF="$CONF_DIR/agent.conf"
@@ -1030,12 +1030,11 @@ send_request() {
     if [ "${PHASE:-}" = ack ]; then limit=5
     else limit="$(sync_time_left "$limit")" || { rm -rf "$d"; echo 000; return; }; fi
   fi
-  if [ -e "$CONF_DIR/proxy.json" ] || [ -L "$CONF_DIR/proxy.json" ]; then
-    code="$("${BIN%/*}/control-client" --proxy-action request --conf "$CONF" --server-url "$URL" \
-      --proxy-helper "${BIN%/*}/sslocal" --control-output "$d/body" --control-timeout "$limit" < "$d/req")" || code=000
+  if [[ -e "$CONF_DIR/relay.conf" || -L "$CONF_DIR/relay.conf" ]]; then
+    code="$(ICTL_RELAY_KEY="$KEY" "${BIN%/*}/relay" "$(cat "$CONF_DIR/relay.conf")" "$d/body" "$limit" < "$d/req")" || code=000
   else
     code="$(curl -q --proxy '' --noproxy '*' -sS --connect-timeout 5 --max-time "$limit" -o "$d/body" -w '%{http_code}' \
-      -H 'Content-Type: text/plain' --data-binary @"$d/req" "$URL" 2>/dev/null)"
+      -H 'Content-Type: text/plain' --data-binary @"$d/req" "$URL" 2>/dev/null)" || code=000
   fi
   if [ "$code" = "200" ]; then
     # 校验响应的 HMAC（绑定本次请求）后解密
@@ -1077,7 +1076,7 @@ network_inventory() {
 }
 
 request_text() {
-  printf 'wake_id=%s\n' "${WAKE_ID:-}"
+  printf 'relay_v=1\nwake_id=%s\n' "${WAKE_ID:-}"
   printf 'agent_kind=passive\nt=%s\nv=%s\nstate=%s\nerr=%s\nagent=%s\nau=%s\nproto=2\nsource=%s\nphase=%s\nop=%s\ngeneration=%s\nmode=%s\n' \
     "$(date +%s)" "$R_V" "$1" "$R_ERR" "$VERSION" "$AUTO_UPDATE" "$SOURCE" "$PHASE" "$OP" "$R_GEN" "$MODE"
   network_inventory
@@ -1246,6 +1245,17 @@ cycle() {
   request_text "$R_STATE" > "$request"
   request_started=$SECONDS
   if ! exchange < "$request"; then rm -f "$request"; save_state; return 1; fi
+  if [ "$(response_field action)" = relay ]; then
+    # A binding change is infrequent. Verify over the candidate path once, then
+    # retry the same authenticated begin request, preserving the wake deadline.
+    local remaining
+    remaining="$(sync_time_left 120)" &&
+      ICTL_MANAGER_LOCK_HELD=1 timeout "$remaining" bash "${BIN%/*}/manage.sh" --refresh-relay &&
+      request_started=$SECONDS &&
+      exchange < "$request" && [ "$(response_field action)" != relay ] || {
+        rm -f "$request"; NET=conn; save_state; return 1
+      }
+  fi
   rm -f "$request"
   if [ "$SOURCE" = wake ]; then
     budget="$(response_field apply_budget)"
@@ -1304,9 +1314,35 @@ cycle() {
   return "$rc"
 }
 
+# The 0.7.1 manager downloads this helper through the old connection. Its
+# snapshot step is the last point where an upgrade can be cancelled safely.
+check_legacy_upgrade() {
+  local txn="$LIB/switch-work/transaction"
+  [ -f "$CONF_DIR/proxy.json" ] && [ -f "$txn" ] && grep -qx 'PHASE=prepared' "$txn" || return 0
+  if grep -qx 'TARGET=active' "$txn" && [ -n "${ICTL_CONTROL_CLIENT:-}" ]; then return 0; fi
+  if load_conf && derive_keys && printf 't=%s\nmanage=info\n' "$(date +%s)" | exchange; then return 0; fi
+  err '无法通过当前管理路径连接服务端，已保留原有被动 Agent。无法直连时，请先在面板选择中继，再使用一键接入命令。'
+  return 1
+}
+
+remove_legacy_client() {
+  local pkg="${BIN%/*}" tmp
+  rm -f -- "$CONF_DIR/proxy.json" "$pkg/control-client" "$pkg/control-client.new" "$pkg/sslocal" || return 1
+  for tmp in "$pkg"/.control-??????; do
+    [ -d "$tmp" ] && [ ! -L "$tmp" ] || continue
+    rm -f -- "$tmp/SHA256SUMS" "$tmp/ictl-active-linux-amd64" "$tmp/ictl-active-linux-arm64" || return 1
+    rmdir -- "$tmp" 2>/dev/null || true
+  done
+}
+
 daemon() {
   MODE=passive
-  with_lock local_apply_saved
+  with_lock local_apply_saved || return 1
+  # Even the old manager starts this oneshot after receiving confirmation.
+  local txn="$LIB/switch-work/transaction"
+  if [ -f "$txn" ] && grep -qx 'TARGET=passive' "$txn" && grep -qx 'PHASE=confirmed' "$txn"; then
+    remove_legacy_client
+  fi
 }
 
 # 开机时先按本地缓存恢复规则
@@ -1380,8 +1416,17 @@ main() {
       with_lock apply_snapshot "$(cat "$2")" "$3" passive || { printf '%s\n' "${ERRS[@]+"${ERRS[@]}"}" >&2; return 1; }
       save_state
       return $? ;;
-    --clear-owned) need_root && with_lock remove_rules && with_lock clean_legacy_persistence; return $? ;;
-    --snapshot-owned) need_root && owned_snapshot; return $? ;;
+    --clear-owned)
+      need_root && with_lock remove_rules && with_lock clean_legacy_persistence || return 1
+      # A switch to active already has a rollback archive. Keep only a profile
+      # explicitly set by the active installer.
+      local txn="$LIB/switch-work/transaction"
+      if [ -z "${ICTL_CONTROL_CLIENT:-}" ] && [ -f "$txn" ] &&
+          grep -qx 'TARGET=active' "$txn" && grep -qx 'FROM=passive' "$txn" && grep -qx 'PHASE=handover' "$txn"; then
+        remove_legacy_client || return 1
+      fi
+      return 0 ;;
+    --snapshot-owned) need_root && check_legacy_upgrade && owned_snapshot; return $? ;;
     --restore-owned)
       need_root || return 1
       with_lock restore_cached_owned "$(cat "$2")"; return $? ;;

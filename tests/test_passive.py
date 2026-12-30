@@ -13,20 +13,27 @@ class PassiveTests(AgentHarness,unittest.TestCase):
 
     def tearDown(self):self.temp.cleanup()
 
-    def test_manual_and_wake_use_one_shot_proxy_with_existing_deadlines(self):
+    def test_manual_and_wake_are_direct_with_existing_deadlines(self):
         (self.conf/'proxy.json').write_text('{"enabled":true}')
         client = self.root/'control-client'
-        client.write_text('''#!/bin/bash
-echo "$*" >> "$MOCK_ROOT/posts"
-cat >> "$MOCK_ROOT/bodies"
-if [ -f "$MOCK_ROOT/fail" ]; then exit 1; fi
-printf 503
-''')
+        client.write_text('#!/bin/bash\ntouch "$MOCK_ROOT/proxy-used"\n')
         client.chmod(0o755)
         self.assertShell(r'''
 URL=https://example.invalid/sync
 KEY="$(printf 'ab%.0s' {1..32})"; derive_keys
-curl() { touch "$MOCK_ROOT/direct"; }
+export HTTPS_PROXY=http://127.0.0.1:1 ALL_PROXY=http://127.0.0.1:2
+curl() {
+  [[ "$1" = -q && "$2" = --proxy && -z "$3" && "$4" = --noproxy && "$5" = '*' ]] || return 1
+  while (( $# )); do
+    case "$1" in
+      --max-time) echo "$2" >> "$MOCK_ROOT/limits" ;;
+      --data-binary) cat "${2#@}" >> "$MOCK_ROOT/bodies" ;;
+    esac
+    shift
+  done
+  [ ! -f "$MOCK_ROOT/fail" ] || return 7
+  printf 503
+}
 send() { printf 'private-payload' | send_request "$MOCK_ROOT/response"; }
 SOURCE=manual PHASE=begin
 [ "$(send)" = 503 ] || exit 1
@@ -36,19 +43,36 @@ PHASE=ack
 [ "$(send)" = 503 ] || exit 1
 touch "$MOCK_ROOT/fail"
 [ "$(send)" = 000 ] || exit 1
-rm "$MOCK_ROOT/control-client"
-[ "$(send)" = 000 ] || exit 1
-[ ! -f "$MOCK_ROOT/direct" ]
+[ ! -f "$MOCK_ROOT/proxy-used" ]
 ''')
-        posts = (self.root/'posts').read_text().splitlines()
-        self.assertEqual(len(posts),4)
-        for post in posts:
-            self.assertIn('--proxy-action request --conf '+str(self.conf/'agent.conf'),post)
-            self.assertIn('--proxy-helper '+str(self.root/'sslocal'),post)
-        self.assertTrue(posts[0].endswith('--control-timeout 15'))
-        self.assertRegex(posts[1],r'--control-timeout [1-9]$')
-        self.assertTrue(posts[2].endswith('--control-timeout 5'))
+        limits = (self.root/'limits').read_text().splitlines()
+        self.assertEqual(limits[0],'15')
+        self.assertRegex(limits[1],r'^[1-9]$')
+        self.assertEqual(limits[2:],['5','5'])
         self.assertNotIn('private-payload',(self.root/'bodies').read_text())
+
+    def test_old_manager_cleanup_only_after_confirmed_passive_start(self):
+        txn = self.lib/'switch-work/transaction'
+        txn.parent.mkdir()
+        files = [self.conf/'proxy.json',self.root/'control-client',self.root/'control-client.new',
+                 self.root/'sslocal',self.root/'.control-aB1234']
+        files[-1].mkdir()
+        for path in files[:-1]:
+            path.touch()
+        keep = [self.conf/'agent.conf',self.conf/'wake.conf',self.bin/'sslocal',self.lib/'installation-id']
+        for path in keep:
+            path.write_text('preserved')
+        for state in ('', 'TARGET=passive\nPHASE=installed', 'TARGET=active\nPHASE=confirmed'):
+            if state:
+                txn.write_text(state+'\n')
+            self.assertShell('daemon')
+            self.assertTrue(all(path.exists() for path in files))
+        txn.write_text('TARGET=passive\nPHASE=confirmed\n')
+        self.assertNotEqual(self.shell('local_apply_saved() { return 1; }; daemon').returncode,0)
+        self.assertTrue(all(path.exists() for path in files))
+        self.assertShell('daemon && daemon')
+        self.assertFalse(any(path.exists() for path in files))
+        self.assertTrue(all(path.read_text()=='preserved' for path in keep))
 
     def listener(self):
         server = socket.socket()

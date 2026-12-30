@@ -68,11 +68,12 @@ jobs:
           (cd agent/wake && go test ./...)
           for arch in amd64 arm64; do
             (cd agent/active && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags='-s -w' -o ../../dist/ictl-active-linux-$arch .)
+            (cd agent/active && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags='-s -w' -o ../../dist/ictl-relay-linux-$arch ./cmd/ictl-relay)
             (cd agent/wake && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags='-s -w' -o ../../dist/ictl-wake-linux-$arch .)
           done
           python3 deploy/fetch-xray.py server/components.json dist
           cp agent/*.sh deploy/install-server.sh deploy/install-agent.sh server/components.json ipt.sh dist/
-          (cd dist && sha256sum *.sh components.json ictl-active-* ictl-wake-* Xray-linux-*.zip > SHA256SUMS)
+          (cd dist && sha256sum *.sh components.json ictl-active-* ictl-relay-* ictl-wake-* Xray-linux-*.zip > SHA256SUMS)
           mkdir -p "$RUNNER_TEMP/agent-assets/out" "$RUNNER_TEMP/xray-assets/out"
           cp dist/ictl-*-linux-* "$RUNNER_TEMP/agent-assets/out/"
           cp dist/Xray-linux-*.zip "$RUNNER_TEMP/xray-assets/out/"

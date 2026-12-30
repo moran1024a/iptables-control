@@ -73,11 +73,20 @@ func keepControlAlive(ctx context.Context, ws *websocket.Conn, send func(M) erro
 }
 
 func (a *Agent) session(ctx context.Context) error {
-	ws, closeConn, err := a.dialControl(ctx)
+	profile, err := readControlProxy(a.proxyFile)
 	if err != nil {
 		return err
 	}
-	defer closeConn()
+	client, closeClient, err := a.openClient(ctx, profile)
+	if err != nil {
+		return err
+	}
+	defer closeClient()
+	ws, err := a.dialControl(ctx, client)
+	if err != nil {
+		return err
+	}
+	defer ws.CloseNow()
 	child, stop := context.WithCancel(ctx)
 	defer stop()
 	session := ""
@@ -105,6 +114,8 @@ func (a *Agent) session(ctx context.Context) error {
 	defer stopQuality()
 	send, report := messageWriter(child, write)
 	monitor := newQualityMonitor(qualityCtx, report)
+	middle := &managementRelay{agent: a, client: client, proxied: profile.Enabled, slots: make(chan struct{}, 16)}
+	defer middle.stop()
 	reportFailure := func(err error) {
 		// Record the cause before cancelling, or the session only ever reports "context canceled".
 		select {
@@ -180,6 +191,13 @@ func (a *Agent) session(ctx context.Context) error {
 				a.stateError = fmt.Sprint(msg["error"])
 				a.stateMu.Unlock()
 				markReady()
+			case "relay_setup":
+				result := middle.setup(child, msg["relay"])
+				if result != nil {
+					if err := send(result); err != nil {
+						return err
+					}
+				}
 			case "quality_setup":
 				snapshot := a.snapshot()
 				monitor.setup(&snapshot, msg)
@@ -195,22 +213,15 @@ func (a *Agent) session(ctx context.Context) error {
 	}
 }
 
-// dialControl opens the control WebSocket; the returned function closes it
-// and then the control client.
-func (a *Agent) dialControl(ctx context.Context) (*websocket.Conn, func(), error) {
-	client, closeClient, err := a.controlClient(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
+func (a *Agent) dialControl(ctx context.Context, client *http.Client) (*websocket.Conn, error) {
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+a.key)
 	ws, _, err := websocket.Dial(ctx, "wss"+strings.TrimPrefix(a.url, "https")+"/v3/ws", &websocket.DialOptions{HTTPHeader: headers, HTTPClient: client})
 	if err != nil {
-		closeClient()
-		return nil, nil, err
+		return nil, err
 	}
 	ws.SetReadLimit(1024 * 1024)
-	return ws, func() { ws.CloseNow(); closeClient() }, nil
+	return ws, nil
 }
 
 // handshake sends hello and returns the session identifier from welcome.
@@ -218,7 +229,7 @@ func (a *Agent) handshake(ctx context.Context, ws *websocket.Conn, write func(M)
 	a.stateMu.Lock()
 	current := a.config
 	a.stateMu.Unlock()
-	if err := write(M{"type": "hello", "protocol": 3, "version": version, "auto_update": a.autoUpdate, "installation_id": a.installation, "boot_id": a.boot, "generation": current.Generation, "hash": current.Hash, "capabilities": []string{"address_routing", "nftables", "traffic", "metrics", "ports", "queries", "network_quality", "network_quality_icmp", "network_quality_tcp", "forwarding_health", "xray_tunnel", "xray_xhttp"}}); err != nil {
+	if err := write(M{"type": "hello", "protocol": 3, "version": version, "auto_update": a.autoUpdate, "installation_id": a.installation, "boot_id": a.boot, "generation": current.Generation, "hash": current.Hash, "capabilities": []string{"address_routing", "nftables", "traffic", "metrics", "ports", "queries", "network_quality", "network_quality_icmp", "network_quality_tcp", "forwarding_health", "xray_tunnel", "xray_xhttp", "management_relay"}}); err != nil {
 		return "", err
 	}
 	helloCtx, cancel := context.WithTimeout(ctx, 10*time.Second)

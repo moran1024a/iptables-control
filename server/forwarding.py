@@ -44,7 +44,7 @@ def rules_version(lines):
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:12]
 
 
-def reserved(c, nid, exclude_configuration=None, *, allow_owned_retired=False):
+def reserved(c, nid, exclude_configuration=None, *, allow_owned_retired=False, include_relay=True):
     """Only exempt this configuration's ingress, never another owner's port.
 
     Tunnel rules hold no port; the node's tunnel port is reserved instead."""
@@ -66,6 +66,8 @@ def reserved(c, nid, exclude_configuration=None, *, allow_owned_retired=False):
         for r in c.execute("SELECT * FROM rules WHERE node_id=? AND kind='kernel'", (nid,))
         if r["configuration_id"] != exclude_configuration or r["id"] not in ingress_ids
     }
+    if include_relay:
+        result.update(r[0] for r in c.execute("SELECT port FROM node_relays WHERE node_id=?", (nid,)))
     tunnel = tunnels.port(c, nid)
     if tunnel:
         result.add(tunnel)

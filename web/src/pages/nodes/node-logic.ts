@@ -12,9 +12,10 @@ export const syncUrl = (publicUrl: string, syncPath: string, origin: string) => 
 export const KEY_MASK = '••••••';
 
 /** One-line installer; the template is part of the product contract, keep it byte for byte. */
-export function installCommand(installerUrl: string, url: string, key: string, mode: string): string {
+export function installCommand(installerUrl: string, url: string, key: string, mode: string, route?: string): string {
+  const relay = mode === 'passive' && route ? ' --relay ' + shellQuote(route) : '';
   const kind = installerUrl ? ` --kind ${shellQuote(mode)}` : '';
-  return `(f=$(mktemp) && trap 'rm -f "$f"' EXIT && curl -fsSL ${shellQuote(installerUrl)} -o "$f" && sudo bash "$f" --url ${shellQuote(url)} --key ${shellQuote(key)}${kind})`;
+  return `(f=$(mktemp) && trap 'rm -f "$f"' EXIT && curl -fsSL ${shellQuote(installerUrl)} -o "$f" && sudo bash "$f" --url ${shellQuote(url)} --key ${shellQuote(key)}${kind}${relay})`;
 }
 
 export const AGENT_UPDATE_TEXT: Partial<Record<Node['agent_update'], string>> = {

@@ -8,6 +8,7 @@ import errors
 import node_sync
 import security
 import settings
+import relays
 
 
 def handle(self):
@@ -45,16 +46,18 @@ def handle(self):
             conn.execute("BEGIN" if fields.get("manage") in ("asset", "asset-range") else "BEGIN IMMEDIATE")
             node = conn.execute("SELECT * FROM nodes WHERE key=?", (candidate["key"],)).fetchone()
             if node:
+                via, peer = relays.origin(conn, node, self.headers)
+                peer = peer or self.source_ip()
                 # A wake-up for a diagnosis only measures; it never synchronizes.
                 out = diagnosis.passive_request(node, fields)
                 if out is not None:
                     pass
                 elif fields.get("manage"):
-                    out = agent_v3.manage(conn, node, fields)
+                    out = agent_v3.manage(conn, node, fields, via=via)
                     if fields.get('manage') in ('prepare', 'commit'):
-                        conn.execute('UPDATE nodes SET src_ip=? WHERE id=?', (self.source_ip(), node['id']))
+                        conn.execute('UPDATE nodes SET src_ip=? WHERE id=?', (peer, node['id']))
                 else:
-                    out = node_sync.sync_report(conn, node, fields, self.source_ip())
+                    out = node_sync.sync_report(conn, node, fields, peer)
             else:
                 receipt = conn.execute(
                     "SELECT * FROM deleted_receipts WHERE key=? AND expires>=?",

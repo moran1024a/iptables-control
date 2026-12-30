@@ -2,13 +2,14 @@
 # ictl installation manager: identity survives component replacement.
 set -uo pipefail
 umask 077
-VERSION="0.7.1"
+VERSION="0.7.2-rc.2"
 PKG=/usr/local/lib/ictl
 LIB=/var/lib/ictl
 CONF=/etc/ictl/agent.conf
 UNIT=/etc/systemd/system/ictl-agent.service
 WORK="$LIB/switch-work"
 URL='' KEY='' AUTO_UPDATE=1
+unset RELAY_OVERRIDE
 REPLY='' OP='' TARGET='' GEN='' HASH='' NEW_VERSION='' PHASE='' FROM=''
 
 die() { printf '错误：%s\n' "$*" >&2; return 1; }
@@ -36,8 +37,25 @@ flush_traffic() {
     "$client" --flush-traffic
   fi
 }
+# Only the Server can change the route during synchronization. A broken or
+# missing client on a configured route must not fall back to a direct POST.
+saved_route() {
+  if [[ -e /etc/ictl/relay.conf || -L /etc/ictl/relay.conf ]]; then
+    cat /etc/ictl/relay.conf || return 1
+  else printf direct; fi
+}
 control_post() {
-  if [ -e /etc/ictl/proxy.json ] || [ -L /etc/ictl/proxy.json ]; then
+  local route
+  if [ "$TARGET" != active ] && { [ "$TARGET" = passive ] || ! is_active; }; then
+    route="${RELAY_OVERRIDE-$(saved_route)}"
+    if [ "$route" != direct ]; then
+      ICTL_RELAY_KEY="$KEY" "$PKG/relay" "$route" "$2" "$3" < "$1"
+      return $?
+    fi
+  fi
+  # Only an active installation (or its explicit bootstrap) may use the profile.
+  if [[ "$TARGET" != passive && ( -e /etc/ictl/proxy.json || -L /etc/ictl/proxy.json ) ]] &&
+      { is_active || [[ "$TARGET" = active && -n "${ICTL_CONTROL_CLIENT:-}" ]]; }; then
     "$(proxy_client)" --proxy-action request --conf "$CONF" --server-url "$URL" \
       --proxy-helper "$PKG/sslocal" --control-output "$2" --control-timeout "$3" < "$1"
   else
@@ -68,31 +86,16 @@ control_request() {
   echo "${code:-000}"
 }
 
-# A direct-only passive install has no Go client. Bootstrap it only on explicit
-# setup, without first requiring a working direct connection to the Server.
-install_control_client() (
-  local base="https://github.com/moran1024a/iptables-control/releases/download/v$VERSION"
-  local file="ictl-active-linux-$ARCH" tmp expected item
-  case "$ARCH" in amd64|arm64) ;; *) die '代理仅支持 amd64 / arm64'; return 1 ;; esac
-  tmp="$(mktemp -d "$PKG/.control-XXXXXX")" || return 1
-  trap 'rm -rf "$tmp"' EXIT
-  for item in SHA256SUMS "$file"; do
-    curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 60 \
-      "$base/$item" -o "$tmp/$item" || { die '管理客户端获取失败，请检查 GitHub 连接'; return 1; }
-  done
-  expected="$(awk -v f="$file" '$2==f {print $1}' "$tmp/SHA256SUMS")"
-  component_matches "$tmp/$file" "$expected" || { die '管理客户端校验失败'; return 1; }
-  chmod 755 "$tmp/$file" && mv "$tmp/$file" "$PKG/control-client"
-)
+is_active() {
+  [ "$(cat "$LIB/agent-kind" 2>/dev/null)" = active ]
+}
 proxy_settings() {
-  local choice link client kind
-  kind="$(cat "$LIB/agent-kind" 2>/dev/null)"
-  [[ "$kind" = active || "$kind" = passive ]] || { die '请先完成 Agent 安装'; return 1; }
+  local choice link client
+  is_active || { die '只有主动 Agent 可以设置管理代理'; return 1; }
   [ ! -f "$WORK/transaction" ] || { die '请先完成当前交接，再修改代理'; return 1; }
   client="$(proxy_client)"
-  if [ -x "$client" ]; then "$client" --proxy-action status --conf "$CONF" || true
-  elif [ -e /etc/ictl/proxy.json ]; then printf '缺少管理客户端，请重新设置代理。\n'
-  else printf '管理代理：关闭\n'; fi
+  [ -x "$client" ] || { die '主动组件缺失，请重新安装'; return 1; }
+  "$client" --proxy-action status --conf "$CONF" || true
   printf '1) 设置／修改 SS2022 代理\n2) 启用已保存代理\n3) 关闭代理，恢复直连\n0) 返回\n'
   read -r -p '请选择：' choice || return 0
   case "$choice" in
@@ -101,22 +104,15 @@ proxy_settings() {
     *) return 0 ;;
   esac
   if [ "$choice" = 2 ] && [ ! -f /etc/ictl/proxy.json ]; then die '没有已保存的代理'; return 1; fi
-  # A passive node may still have an old handover client using chunked POSTs.
-  if [ ! -x "$client" ] || { [ "$kind" = passive ] && [ "$choice" != 3 ] && [ "$("$client" --version)" != "$VERSION" ]; }; then
-    install_control_client || return 1
-    client="$PKG/control-client"
-  fi
   case "$choice" in
     1) read -r -s -p 'SS2022 链接：' link; printf '\n'
        printf '%s' "$link" | "$client" --proxy-action set --conf "$CONF" --proxy-helper "$PKG/sslocal" || return 1 ;;
     2) "$client" --proxy-action enable --conf "$CONF" --proxy-helper "$PKG/sslocal" || return 1 ;;
     3) "$client" --proxy-action disable --conf "$CONF" || return 1 ;;
   esac
-  if [ "$kind" = active ]; then
-    if systemctl is-active --quiet ictl-agent; then
-      systemctl kill --kill-who=main --signal=HUP ictl-agent || { die '代理已保存，管理连接重载失败，请重启 ictl-agent'; return 1; }
-    else systemctl start ictl-agent || return 1; fi
-  fi
+  if systemctl is-active --quiet ictl-agent; then
+    systemctl kill --kill-who=main --signal=HUP ictl-agent || { die '代理已保存，管理连接重载失败，请重启 ictl-agent'; return 1; }
+  else systemctl start ictl-agent || return 1; fi
   printf '管理代理已更新，转发规则保持不变。\n'
 }
 field() { sed -n "s/^$1=//p" <<< "$REPLY"; }
@@ -130,7 +126,7 @@ network_inventory() {
 }
 rpc() {
   local action="$1" code
-  code="$({ printf 't=%s\nmanage=%s\nop=%s\ntarget=%s\narch=%s\nagent=%s\nasset_ranges=1\n%s\n' \
+  code="$({ printf 't=%s\nmanage=%s\nop=%s\ntarget=%s\narch=%s\nagent=%s\nasset_ranges=1\nrelay_v=1\n%s\n' \
     "$(date +%s)" "$action" "$OP" "$TARGET" "$ARCH" "$NEW_VERSION" "${2:-}"
     case "$action" in prepare|commit|failed) network_inventory ;; esac
   } | control_request "$WORK/response" 120)"
@@ -193,6 +189,41 @@ fetch_component_ranges() {
   fi
   chmod 755 "$part" && mv "$part" "$output" && rm -f -- "$marker"
 }
+# Called under the manager lock, from an authenticated info reply.
+refresh_relay() {
+  local saved="$REPLY" next current pending file digest
+  next="$(field relay_route)" pending="$(field relay_pending)"
+  [ -n "$next" ] || return 0
+  current="$(saved_route)" || return 1
+  if [ "$next" != direct ]; then
+    [[ "$next" =~ ^[0-9]+:[0-9]+@[0-9.]+:[0-9]+$ ]] || { die '中继接入信息无效'; return 1; }
+    if [ ! -x "$PKG/relay" ] || [ "${UPDATE_ONLY:-0}" = 1 ] || [ "$current" != "$next" ]; then
+      rpc relay-asset || return 1
+      file="$(field relay_artifact)" digest="$(field relay_sha256)"
+      [[ "$file" = "ictl-relay-linux-$ARCH" ]] || return 1
+      if ! component_matches "$PKG/relay" "$digest"; then
+        fetch_component "$file" "$digest" "$WORK/relay" || return 1
+        install -m 755 "$WORK/relay" "$PKG/relay.new" && mv "$PKG/relay.new" "$PKG/relay" || return 1
+      fi
+    fi
+  fi
+  if [ "$current" != "$next" ] || [ "$pending" = 1 ]; then
+    RELAY_OVERRIDE="$next" rpc relay-test "route=$next" && [ "$(field result)" = ok ] || {
+      die '新管理路径验证失败，未替换当前路径，请检查中继状态与来源 IP'; return 1
+    }
+    if [ "$next" = direct ]; then
+      rm -f /etc/ictl/relay.conf || return 1
+    else
+      printf '%s\n' "$next" > /etc/ictl/relay.conf.new && mv /etc/ictl/relay.conf.new /etc/ictl/relay.conf || return 1
+    fi
+    # A fresh install may still restore the old files. Its commit confirms the route.
+    if [ "${1:-}" != passive ]; then
+      rpc relay-confirm "route=$next" && [ "$(field result)" = ok ] || return 1
+    fi
+    if [ "$next" = direct ]; then rm -f "$PKG/relay" "$WORK/relay"; fi
+  fi
+  REPLY="$saved"
+}
 journal() {
   printf 'OP=%s\nTARGET=%s\nGEN=%s\nHASH=%s\nNEW_VERSION=%s\nPHASE=%s\nFROM=%s\n' \
     "$OP" "$TARGET" "$GEN" "$HASH" "$NEW_VERSION" "$PHASE" "$FROM" > "$WORK/transaction.tmp" &&
@@ -235,14 +266,10 @@ finish() {
     rm -f "$LIB/active/enabled"
     printf 'passive\n' > "$LIB/mode"
   fi
-  # Passive sync still needs a one-shot client after the active daemon is removed.
-  if [ "$TARGET" = passive ] && [ -x "$PKG/active" ] && [ -f /etc/ictl/proxy.json ] && [ -z "${ICTL_CONTROL_CLIENT:-}" ]; then
-    install -m 755 "$PKG/active" "$PKG/control-client.new" && mv "$PKG/control-client.new" "$PKG/control-client" || return 1
-  fi
   install_unit || return 1
   install -m 755 "$WORK/manage.sh" /usr/local/bin/ictl.new && mv /usr/local/bin/ictl.new /usr/local/bin/ictl || return 1
   install -m 755 "$WORK/manage.sh" "$PKG/manage.sh"
-  if [ "$TARGET" = active ]; then rm -f "$PKG/passive.sh" "$PKG/wake" "$PKG/wake.sh"; else rm -f "$PKG/active"; fi
+  if [ "$TARGET" = active ]; then rm -f "$PKG/passive.sh" "$PKG/wake" "$PKG/wake.sh" "$PKG/relay" /etc/ictl/relay.conf; else rm -f "$PKG/active"; fi
   local old
   for old in /root/ictl.sh /ictl.sh; do
     if [ -L "$old" ] && [ "$(readlink "$old")" = /usr/local/bin/ictl ]; then continue; fi
@@ -384,7 +411,7 @@ sync_transaction() {
       failed) [ "$TARGET" != active ] || failed_active=1 ;;
     esac
   fi
-  OP='' NEW_VERSION=''
+  OP='' NEW_VERSION='' TARGET="$wanted"
   rpc info || return 1
   TARGET="$(field mode)"
   [ -z "$wanted" ] || [ "$wanted" = "$TARGET" ] || { die '请先在面板选择相同的目标模式'; return 1; }
@@ -393,10 +420,12 @@ sync_transaction() {
   if [ -f "$LIB/agent-kind" ]; then read -r FROM < "$LIB/agent-kind"
   elif [ -f "$UNIT" ] || [ -f "$LIB/config" ]; then die '缺少 Agent 类型标识；请先升级到 0.5.3 后再迁移'; return 1; fi
   [ "${UPDATE_ONLY:-0}" != 1 ] || [ "$FROM" = "$TARGET" ] || { die '更新不能转换 Agent 类型；请使用 --sync 确认切换'; return 1; }
+  if [ "$TARGET" = passive ]; then refresh_relay "$wanted" || return 1; fi
   # Ordinary passive sync keeps the installed components and service intact.
   # Missing metadata or an unfinished handover always takes the full path.
   if [ "$FROM" = passive ] && [ "$TARGET" = passive ] && [ "$(field installed)" = passive ] &&
       [ "${UPDATE_ONLY:-0}" != 1 ] && [ ! -f "$WORK/transaction" ] &&
+      { [ "$wanted" != passive ] || [ "$(field relay_pending)" != 1 ]; } &&
       [ -f "$UNIT" ] && grep -Fxq "ExecStart=$PKG/passive.sh --daemon" "$UNIT" &&
       [ "$(cat "$LIB/mode" 2>/dev/null)" = passive ] &&
       [ "$(field installation_id)" = "$(cat "$LIB/installation-id" 2>/dev/null)" ] &&
@@ -571,7 +600,9 @@ main() {
   mkdir -p "$WORK"
   local action="${1:-}" choice
   if [ -z "$action" ]; then
-    printf 'ictl %s\n1) 同步更新／确认切换\n2) 本地状态\n3) 更新当前 Agent\n4) 卸载\n5) 被动节点远程唤醒设置\n6) 修改接入地址／密钥\n7) 管理代理（SS2022）\n0) 退出\n' "$VERSION"
+    printf 'ictl %s\n1) 同步更新／确认切换\n2) 本地状态\n3) 更新当前 Agent\n4) 卸载\n5) 被动节点远程唤醒设置\n6) 修改接入地址／密钥\n' "$VERSION"
+    if is_active; then printf '7) 管理代理（SS2022）\n'; fi
+    printf '0) 退出\n'
     read -r -p '请选择：' choice
     case "$choice" in 1) action=--sync ;; 2) action=--status ;; 3) action=--update ;; 4) action=--uninstall ;; 5) action=--wake-settings ;; 6) action=--credentials ;; 7) action=--proxy-settings ;; *) return 0 ;; esac
   fi
@@ -586,6 +617,10 @@ main() {
     --proxy-settings) proxy_settings ;;
     --credentials) credentials ;;
     --wake-settings) wake_settings ;;
+    --refresh-relay)
+      [ "$(cat "$LIB/agent-kind" 2>/dev/null)" = passive ] && [ ! -f "$WORK/transaction" ] || return 1
+      TARGET=passive
+      rpc info && [ "$(field mode)" = passive ] && refresh_relay ;;
     --wake-sync) bash "$PKG/passive.sh" --wake-sync "${2:-}" ;;
     --sync|--install) perform_sync ;;
     --update) UPDATE_ONLY=1 perform_sync ;;
@@ -624,7 +659,9 @@ main() {
         if [ -L "$old" ] && [ "$(readlink "$old")" = /usr/local/bin/ictl ]; then rm -f "$old"; fi
       done
       systemctl daemon-reload ;;
-    *) die '用法：ictl [--sync|--switch active/passive|--update|--status|--credentials|--proxy-settings|--wake-settings|--recover|--uninstall [-y]]'; return 1 ;;
+    *) local extra=''
+       if is_active; then extra='|--proxy-settings'; fi
+       die "用法：ictl [--sync|--switch active/passive|--update|--status|--credentials$extra|--wake-settings|--recover|--uninstall [-y]]"; return 1 ;;
   esac
 }
 if [ "${ICTL_LIBRARY:-0}" != 1 ]; then main "$@"; fi

@@ -177,6 +177,18 @@ def upgrade_612(conn):
     conn.executemany("UPDATE configurations SET sort=? WHERE id=?", rows)
 
 
+def upgrade_613(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS node_relays (
+ node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+ ingress TEXT NOT NULL, host TEXT NOT NULL, listen TEXT NOT NULL, port INTEGER NOT NULL,
+ egress TEXT NOT NULL, source TEXT NOT NULL,
+ state TEXT NOT NULL DEFAULT 'pending', error TEXT NOT NULL DEFAULT '')""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS relay_clients (
+ node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+ relay_id INTEGER REFERENCES node_relays(node_id),
+ applied_id INTEGER REFERENCES node_relays(node_id))""")
+
+
 # user_version -> (backup suffix, step to the next version). 603 is 0.6.0.
 UPGRADES = {
     603: (".pre-0.6.4.bak", upgrade_604),
@@ -188,4 +200,5 @@ UPGRADES = {
     609: (".pre-610.bak", upgrade_610),
     610: (".pre-611.bak", upgrade_611),
     611: (".pre-612.bak", upgrade_612),
+    612: (".pre-613.bak", upgrade_613),
 }

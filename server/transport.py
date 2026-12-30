@@ -8,6 +8,7 @@ import time
 import agent_v3
 import api
 import authentication
+import relays
 import configurations
 import diagnosis
 import lifecycle
@@ -162,6 +163,8 @@ class AgentSession:
             "state": "ok",
         }
         self.inflight = None
+        self.relay_revision = None
+        self.relay_retry = None
         self.update_sent = None
         self.latest_applied = self.status["generation"] if type(self.status["generation"]) is int else 0
 
@@ -174,8 +177,10 @@ class AgentSession:
 
     async def reconcile(self, received=False):
         nid = self.nid
+        relay = None
 
         def prepare(c):
+            nonlocal relay
             if not self.current():
                 return {"action": "replaced"}
             n = c.execute("SELECT * FROM nodes WHERE id=?", (nid,)).fetchone()
@@ -185,6 +190,8 @@ class AgentSession:
                 agent_v3.packet(c, n, status=self.status, observe_only=True)
             if n["desired_mode"] != "active" or n["manual_required"] or n["installed_agent"] != "active":
                 return {"action": "pause"}
+            if "management_relay" in self.capabilities:
+                relay = relays.setup(c, n)
             if self.inflight is not None:
                 return {"action": "waiting"}
             if self.status.get("auto_update") and agent_v3.newer(
@@ -202,6 +209,11 @@ class AgentSession:
             return agent_v3.packet(c, n, status=self.status, observe=False)
 
         result = await self.hub.database(prepare)
+        revision = relay["revision"] if relay else None
+        if revision != self.relay_revision or (self.relay_retry and time.monotonic() >= self.relay_retry):
+            self.relay_revision = revision
+            self.relay_retry = None
+            await self.send({"type": "relay_setup", "relay": relay})
         action = result.get("action")
         if action == "update":
             self.update_sent = time.monotonic()
@@ -221,6 +233,7 @@ class AgentSession:
     def connected(self, c):
         if not self.current():
             return
+        c.execute("UPDATE node_relays SET state='pending',error='' WHERE node_id=?", (self.nid,))
         c.execute(
             "UPDATE nodes SET installation_id=?,boot_id=?,capabilities=?,connection_state='connected',"
             "runtime_state='unknown',runtime_error='',runtime_at=0 WHERE id=?",
@@ -319,6 +332,7 @@ class AgentSession:
             return None
         handler = {
             "heartbeat": self.on_heartbeat,
+            "relay_result": self.on_relay_result,
             "status": self.on_status,
             "apply_result": self.on_apply_result,
             "traffic": self.on_traffic,
@@ -329,6 +343,18 @@ class AgentSession:
         if handler:
             await handler(data)
         return None
+
+    async def on_relay_result(self, data):
+        def record(c):
+            if not self.current() or not self.relay_revision or data.get("revision") != self.relay_revision:
+                return
+            current = relays.setup(c, self.node)
+            if current and current["revision"] == self.relay_revision:
+                error = str(data.get("error", ""))[:200]
+                self.relay_retry = time.monotonic() + 30 if error else None
+                c.execute("UPDATE node_relays SET state=?,error=? WHERE node_id=?",
+                          ("error" if error else "ready", error, self.nid))
+        await self.hub.database(record)
 
     async def on_heartbeat(self, data):
         await self.hub.database(lambda c: c.execute(

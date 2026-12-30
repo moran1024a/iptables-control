@@ -3,8 +3,11 @@ WORKDIR /src
 COPY agent/active/go.mod agent/active/go.sum ./
 RUN go mod download
 COPY agent/active/*.go ./
+COPY agent/active/relay ./relay
+COPY agent/active/cmd ./cmd
 RUN mkdir /out && for arch in amd64 arm64; do \
-    CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags='-s -w' -o /out/ictl-active-linux-$arch .; \
+    CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags='-s -w' -o /out/ictl-active-linux-$arch . && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags='-s -w' -o /out/ictl-relay-linux-$arch ./cmd/ictl-relay || exit 1; \
     done
 COPY agent/wake /wake
 RUN cd /wake && for arch in amd64 arm64; do \

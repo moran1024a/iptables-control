@@ -12,6 +12,7 @@ import node_sync
 import node_addresses
 import quotas
 import settings
+import relays
 import tunnels
 
 
@@ -49,6 +50,8 @@ def artifact_path(name):
     allowed = {
         "ictl-active-linux-amd64",
         "ictl-active-linux-arm64",
+        "ictl-relay-linux-amd64",
+        "ictl-relay-linux-arm64",
         "ictl-wake-linux-amd64",
         "ictl-wake-linux-arm64",
         "passive.sh",
@@ -366,14 +369,23 @@ def telemetry(conn, nid):
     return out
 
 
-def manage(conn, node, data):
+def manage(conn, node, data, *, via=None):
     """Authenticated v2 envelope: available to the small Bash installation manager."""
     now = int(time.time())
     if not str(data.get("t", "")).isdigit() or abs(now - int(data["t"])) > settings.MAX_SKEW:
         raise errors.UserError("节点时间不正确")
     action = data.get("manage")
+    asset_ranges = "asset_ranges=1\n" if data.get("asset_ranges") == "1" else ""
     if action in ("prepare", "commit", "failed"):
         node_addresses.receive_network(conn, node["id"], data)
+    if action in ("relay-test", "relay-confirm"):
+        return relays.confirm(conn, node, data, via)
+    if action == "relay-asset":
+        if node["desired_mode"] != "passive" or data.get("arch") not in ("amd64", "arm64"):
+            raise errors.UserError("中继客户端仅支持 amd64 / arm64 被动节点")
+        name = "ictl-relay-linux-" + data["arch"]
+        _, digest = artifact(name)
+        return f"proto=2\nrelay_artifact={name}\nrelay_sha256={digest}\n{asset_ranges}"
     if action == "asset":
         return artifact_path(data.get("name")).read_bytes()
     if action == "asset-range":
@@ -387,13 +399,16 @@ def manage(conn, node, data):
                 raise errors.UserError("组件下载位置超出文件大小")
             source.seek(int(offset))
             return f"size={size}\n".encode() + source.read(256 * 1024)
-    asset_ranges = "asset_ranges=1\n" if data.get("asset_ranges") == "1" else ""
     if action == "info":
         extra = ""
         if node["desired_mode"] == "passive" and node["installed_agent"] == "passive":
             _, manager_digest = artifact("manage.sh")
             _, passive_digest = artifact("passive.sh")
             extra = f"manager_sha256={manager_digest}\npassive_sha256={passive_digest}\n"
+        if node["desired_mode"] == "passive" and data.get("relay_v") == "1":
+            link = relays.binding(conn, node["id"])
+            pending = bool(link and link["relay_id"] != link["applied_id"])
+            extra += f"relay_route={relays.route(conn, link)}\nrelay_pending={int(pending)}\n"
         return f"proto=2\nmode={node['desired_mode']}\ninstalled={node['installed_agent']}\ninstallation_id={node['installation_id'] or ''}\n{extra}"
     if action == "wake-assets":
         arch = data.get("arch")
@@ -495,6 +510,8 @@ def manage(conn, node, data):
         "manual",
     ).get("result")
     if result == "confirmed":
+        if record["target"] == "passive" and data.get("relay_v") == "1":
+            relays.record_route(conn, node["id"], via)
         conn.execute(
             "UPDATE nodes SET installed_agent=?,backend=?,connection_state='disconnected' WHERE id=?",
             (

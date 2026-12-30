@@ -243,6 +243,10 @@ func (a *Agent) controlClient(ctx context.Context) (*http.Client, func(), error)
 	if err != nil {
 		return nil, nil, err
 	}
+	return a.openClient(ctx, p)
+}
+
+func (a *Agent) openClient(ctx context.Context, p controlProxy) (*http.Client, func(), error) {
 	binary := a.proxyBinary
 	if binary == "" {
 		binary = "/usr/local/lib/ictl/sslocal"
@@ -393,19 +397,11 @@ func proxyCommand(action, conf, path, endpoint, binary, output string, seconds i
 	if err != nil {
 		return err
 	}
-	var client *http.Client
-	if action == "request" && !p.Enabled && req.URL.Scheme == "http" {
-		// A passive installation can return to plain HTTP after disabling SS.
-		client = &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		defer client.CloseIdleConnections()
-	} else {
-		var closeClient func()
-		client, closeClient, err = openControlClient(ctx, endpoint, p, binary)
-		if err != nil {
-			return err
-		}
-		defer closeClient()
+	client, closeClient, err := openControlClient(ctx, endpoint, p, binary)
+	if err != nil {
+		return err
 	}
+	defer closeClient()
 	req.Header.Set("Content-Type", "text/plain")
 	response, err := client.Do(req)
 	if err != nil {

@@ -2,28 +2,31 @@
 # Install the explicitly selected release. RC releases never follow /latest.
 set -euo pipefail
 umask 077
-VERSION="0.7.1"
+VERSION="0.7.2-rc.2"
 BASE="https://github.com/moran1024a/iptables-control/releases/download/v$VERSION"
 TRUSTED_BASE="$BASE"
 URL='' KEY='' KIND=active PROXY_SET=0 PROXY=''
-proxy_binary=''
+unset ICTL_CONTROL_CLIENT
+proxy_binary='' RELAY='' relay_binary=''
 while (($#)); do
   case "$1" in
     --url) URL="${2:?--url 需要参数}"; shift 2 ;;
     --key) KEY="${2:?--key 需要参数}"; shift 2 ;;
     --kind) KIND="${2:?--kind 需要参数}"; shift 2 ;;
+    --relay) RELAY="${2:?--relay 需要中继接入信息}"; shift 2 ;;
     --proxy) [ "$#" -ge 2 ] || { echo "--proxy 需要 SS2022 链接或 off" >&2; exit 1; }; PROXY="$2"; PROXY_SET=1; shift 2 ;;
     --mirror) BASE="https://gh-proxy.com/$BASE"; shift ;;
     *) echo "未知参数：$1" >&2; exit 1 ;;
   esac
 done
 [[ "$KIND" = active || "$KIND" = passive ]] || { echo '类型应为 active 或 passive' >&2; exit 1; }
+if [ -n "$RELAY" ]; then
+  [[ "$KIND" = passive && ( "$RELAY" = direct || "$RELAY" =~ ^[0-9]+:[0-9]+@[0-9.]+:[0-9]+$ ) ]] || { echo '中继接入参数仅适用于被动节点，请重新复制面板命令' >&2; exit 1; }
+fi
+[[ "$KIND" = active || "$PROXY_SET" = 0 ]] || { echo '被动 Agent 支持直连或管理中继，请移除 --proxy 参数' >&2; exit 1; }
 [[ "$URL" =~ ^https?://[^[:space:]\"\\]+$ && "$KEY" =~ ^[0-9a-f]{64}$ ]] || { echo '需要有效 --url 与 --key' >&2; exit 1; }
 [[ "$KIND" != active || "$URL" = https://* ]] || { echo '主动 Agent 需要 HTTPS 接入' >&2; exit 1; }
 [ "$(id -u)" = 0 ] || { echo '请使用 sudo bash 运行安装脚本' >&2; exit 1; }
-if [ "$PROXY_SET" = 1 ] && [ "$PROXY" != off ]; then
-  [[ "$URL" = https://* ]] || { echo '管理代理需要 HTTPS 接入' >&2; exit 1; }
-fi
 tools=(curl openssl ip flock systemctl tar)
 packages=(curl openssl util-linux)
 if [ "$KIND" = active ]; then tools+=(nft ss conntrack); packages+=(nftables iproute2 conntrack); else tools+=(iptables iptables-save iptables-restore ss conntrack); packages+=(iptables iproute2 conntrack); fi
@@ -42,10 +45,18 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 curl -fSL --connect-timeout 10 --max-time 60 "$TRUSTED_BASE/SHA256SUMS" -o "$work/SHA256SUMS"
 download_files=(manage.sh control.sh)
-if { [ "$PROXY_SET" = 1 ] && [ "$PROXY" != off ]; } || [ -e /etc/ictl/proxy.json ] || [ -L /etc/ictl/proxy.json ]; then
+if [[ "$KIND" = active && (
+    ( "$PROXY_SET" = 1 && "$PROXY" != off ) ||
+    ( "$(cat /var/lib/ictl/agent-kind 2>/dev/null)" = active && ( -e /etc/ictl/proxy.json || -L /etc/ictl/proxy.json ) )
+  ) ]]; then
   arch="$(uname -m)"; case "$arch" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) echo '代理仅支持 amd64 / arm64' >&2; exit 1 ;; esac
   proxy_binary="ictl-active-linux-$arch"
   download_files+=("$proxy_binary")
+fi
+if [ -n "$RELAY" ] && [ "$RELAY" != direct ]; then
+  case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) echo '中继仅支持 amd64 / arm64' >&2; exit 1 ;; esac
+  relay_binary="ictl-relay-linux-$arch"
+  download_files+=("$relay_binary")
 fi
 for file in "${download_files[@]}"; do
   curl -fSL --connect-timeout 10 --max-time 60 "$BASE/$file" -o "$work/$file"
@@ -67,7 +78,9 @@ backup="$(mktemp -d /var/lib/ictl/install-backup.XXXXXX)"
 was_active=0
 systemctl is-active --quiet ictl-agent && was_active=1
 [ ! -f /var/lib/ictl/switch-work/transaction ] || cp /var/lib/ictl/switch-work/transaction "$backup/transaction"
-files=(/etc/ictl/agent.conf /usr/local/lib/ictl/manage.sh /usr/local/lib/ictl/control.sh /etc/ictl/proxy.json /usr/local/lib/ictl/control-client)
+files=(/etc/ictl/agent.conf /usr/local/lib/ictl/manage.sh /usr/local/lib/ictl/control.sh)
+if [ -n "$RELAY" ]; then files+=(/etc/ictl/relay.conf /usr/local/lib/ictl/relay); fi
+if [ -n "$proxy_binary" ]; then files+=(/etc/ictl/proxy.json /usr/local/lib/ictl/control-client); fi
 # The helper installer never replaces a runnable sslocal. In particular, avoid
 # copying over a running active node's executable during early rollback.
 if [ "$PROXY_SET" = 1 ] && [ "$PROXY" != off ] && [ ! -x /usr/local/lib/ictl/sslocal ]; then
@@ -106,6 +119,14 @@ for file in manage.sh control.sh; do
   install -m 755 "$work/$file" "/usr/local/lib/ictl/$file.new"
   mv "/usr/local/lib/ictl/$file.new" "/usr/local/lib/ictl/$file"
 done
+if [ "$RELAY" = direct ]; then
+  rm -f /etc/ictl/relay.conf
+elif [ -n "$RELAY" ]; then
+  install -m 755 "$work/$relay_binary" /usr/local/lib/ictl/relay.new
+  mv /usr/local/lib/ictl/relay.new /usr/local/lib/ictl/relay
+  printf '%s\n' "$RELAY" > /etc/ictl/relay.conf.new
+  mv /etc/ictl/relay.conf.new /etc/ictl/relay.conf
+fi
 if [ -n "$proxy_binary" ]; then
   install -m 755 "$work/$proxy_binary" /usr/local/lib/ictl/control-client.new
   mv /usr/local/lib/ictl/control-client.new /usr/local/lib/ictl/control-client

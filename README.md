@@ -2,7 +2,9 @@
 
 轻量的 IPv4 端口转发管理工具。通过 Web 面板管理多台服务器，也可使用 `ipt.sh` 独立管理单机转发。
 
-**当前版本为 0.7.1**。支持多入口与多目标、自动灾备、Xray 隧道转发、订阅和子账户。主动节点使用 Go + nftables，被动节点使用 Bash + iptables。两种模式都可通过 SS2022 连接服务端。
+**当前版本为 0.7.1**。支持多入口与多目标、自动灾备、Xray 隧道转发、订阅和子账户。主动节点使用 Go + nftables，被动节点使用 Bash + iptables。
+
+**测试版：0.7.2-rc.2** 被动节点可以直连面板，或通过主动节点中继管理请求。SS2022 管理代理仅保留在主动节点。下方安装命令仍指向正式版。
 
 [下载版本](https://github.com/moran1024a/iptables-control/releases) · [更新记录](CHANGELOG.md) · [问题反馈](https://github.com/moran1024a/iptables-control/issues)
 
@@ -44,13 +46,19 @@ curl -fsSL https://github.com/moran1024a/iptables-control/releases/download/v0.7
 
 请在云安全组和系统防火墙中放行转发使用的 TCP／UDP 端口。
 
-**SS2022 管理代理**
+**主动 Agent 的 SS2022 管理代理**
 
-- 安装时在接入命令的 `--kind 'active'` 或 `--kind 'passive'` 后、最后一个 `)` 前加上 `--proxy 'ss://…'`。为避免链接留在命令历史中，建议在节点运行 `sudo ictl --proxy-settings` 设置或开关代理，输入不回显。支持 AES-128、AES-256 和 ChaCha20，接入地址需使用 HTTPS。
-- 新设置通过连接测试后才保存。重装不传参数会保留设置，传 `--proxy off` 可恢复直连。旧节点请先在原模式运行 `sudo ictl --update`，再切换模式以保留代理状态。
-- 被动节点仅在同步、回执、诊断上报或更新等管理请求期间使用代理。代理故障不会自动直连。UDP 唤醒仍由服务端直发，白名单填写服务端实际出口 IP。业务转发和探测走原路径。
+- 运行 `sudo ictl --proxy-settings` 设置或开关代理，输入不回显。安装时也可在 `--kind 'active'` 后、最后一个 `)` 前加 `--proxy 'ss://…'`。支持 AES-128、AES-256 和 ChaCha20，接入地址需使用 HTTPS。
+- 首次配置需能访问 GitHub 下载 [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust) 的 `sslocal`，并准备好 `tar` 和 `xz`。连接测试通过后才保存。主动节点重装默认保留设置，传 `--proxy off` 可恢复直连。
+- 代理只用于连接服务端。代理故障时不会自动直连，业务转发和探测走原路径。
 
-首次配置需能访问 GitHub 下载管理客户端和 [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust) 的 `sslocal`，并准备好 `tar` 和 `xz`。若旧节点已无法直连面板，可使用新版接入命令追加 `--proxy` 重新接入。
+**被动节点的管理中继（0.7.2-rc.2）**
+
+1. 升级服务端和主动 Agent，在主动节点勾选“可作为中继节点”。选好入口 IP、出口 IP 和 TCP 端口，留空端口可自动分配。入口经过 NAT 时，填写对应的本机 IP 并映射同一端口。
+2. 确认节点详情显示“监听中”。只向被动节点放行该 TCP 端口，接入时的来源 IPv4 必须与被动节点的主 IP 一致。多台节点共用一个端口。
+3. 在被动节点的“管理中继”选择该主动节点，保存后执行 `sudo ictl --sync`。已升级并开启远程唤醒的节点也可通过唤醒完成切换。旧节点或原路径已失联时，使用面板最新的“一键接入”命令，安装时仍需下载 GitHub 组件。
+
+中继只传递管理请求，故障时不会自动直连。主动节点启用 SS2022 后，管理代理决定实际出口。UDP 唤醒仍由服务端直发，业务转发和探测不经过管理中继。
 
 ### 单机脚本
 
@@ -68,6 +76,8 @@ sudo bash /root/ipt.sh
 ## 升级
 
 **先升级服务端，再升级节点。** 服务端重新执行安装命令即可；安装器保留升级前数据库备份，启动失败时尝试回退。相同版本需要重建时追加 `--force`。自定义 Docker Compose 部署请沿用原配置更换镜像版本。
+
+**升级到 0.7.2-rc.2 时**，数据库会备份并升级至 **613**。原有节点默认不开启中继。依赖 SS2022 的旧被动节点请先在面板选好中继，再用新的一键接入命令升级。被动 Agent 升级成功后会清理旧代理组件和设置。
 
 开启自动更新的主动节点会自行升级。被动节点和关闭自动更新的主动节点，请在节点上执行以下命令。0.7.0 节点可以继续使用原有转发功能，启用新功能前请更新 Agent。远程唤醒只同步配置，不升级程序。
 
@@ -208,7 +218,7 @@ VLESS 和 Trojan 本身不加密，HTTP 回源时 CDN 到节点一段为明文�
 | 节点菜单 | `sudo ictl` |
 | 手动同步／更新程序 | `sudo ictl --sync` / `sudo ictl --update` |
 | 修改节点接入信息 | `sudo ictl --credentials` |
-| Agent 管理代理 | `sudo ictl --proxy-settings` |
+| 主动 Agent 管理代理 | `sudo ictl --proxy-settings` |
 | 查看 Agent 日志 | `sudo journalctl -u ictl-agent -n 100 --no-pager` |
 | 查看隧道转发日志 | `sudo journalctl -u ictl-xray -n 100 --no-pager` |
 | 查看服务端日志 | `docker logs --tail 100 ictl-server` |

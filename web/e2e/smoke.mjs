@@ -123,10 +123,26 @@ try {
   const nodeDialog = page.getByRole('dialog', { name: '新增节点' });
   await nodeDialog.getByLabel('名称', { exact: true }).fill('冒烟测试节点');
   await nodeDialog.getByLabel('IP 地址或域名').fill('192.0.2.200');
+  await nodeDialog.getByLabel('可作为中继节点').check();
+  await nodeDialog.getByLabel('TCP 监听端口').fill('36543');
   await nodeDialog.getByRole('button', { name: '保存' }).click();
   await heading('冒烟测试节点').waitFor();
   await page.getByText('一键接入').first().waitFor();
   assert(/#\/nodes\/\d+$/.test(page.url()), 'new node opens its detail page');
+
+  step = 'bind passive node to management relay';
+  await page.getByText('192.0.2.200:36543', { exact: true }).first().waitFor();
+  await go('#/nodes');
+  await page.getByRole('button', { name: '新增节点' }).click();
+  await nodeDialog.getByLabel('名称', { exact: true }).fill('被动中继测试');
+  await nodeDialog.getByLabel('IP 地址或域名').fill('192.0.2.201');
+  await nodeDialog.getByLabel('同步模式').selectOption('passive');
+  const relays = nodeDialog.getByLabel('管理中继');
+  assert((await relays.locator('option').count()) === 2, 'only enabled relays and direct mode are selectable');
+  await relays.selectOption({ label: '冒烟测试节点' });
+  await nodeDialog.getByRole('button', { name: '保存' }).click();
+  await heading('被动中继测试').waitFor();
+  await page.getByText(/--relay .*@192\.0\.2\.200:36543/).first().waitFor();
 
   step = 'targets';
   await go('#/targets');

@@ -236,6 +236,14 @@ class PassiveWakeHTTPTests(AgentHarness, Fixture, unittest.TestCase):
         key = database.get_node(self.db, nid)['key']
         (self.conf/'agent.conf').write_text(
             f'URL=http://127.0.0.1:{self.server.server_port}{http_harness.Handler.sync_path}\nKEY={key}\nAUTO_UPDATE=1\n')
+        # Exercise the migration check and both sync paths with unusable proxy settings.
+        (self.conf/'proxy.json').write_text('{"enabled":true}')
+        self.env.update(http_proxy='http://127.0.0.1:1', no_proxy='', NO_PROXY='')
+        txn = self.lib/'switch-work/transaction'
+        txn.parent.mkdir()
+        txn.write_text('FROM=passive\nTARGET=passive\nPHASE=prepared\n')
+        self.assertShell('need_root() { :; }; main --snapshot-owned')
+        txn.unlink()
         self.assertShell('with_lock cycle manual; [ "$CONFIRM" = confirmed ]')
         with self.db:
             self.db.execute("UPDATE nodes SET installed_agent='passive' WHERE id=?", (nid,))

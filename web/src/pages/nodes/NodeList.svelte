@@ -163,7 +163,7 @@
 </Page>
 
 {#if session.admin && data}
-  <NodeForm bind:open={formOpen} groups={data.groups} tags={data.tags} onsaved={(id) => router.go(`nodes/${id}`)} />
+  <NodeForm bind:open={formOpen} {nodes} groups={data.groups} tags={data.tags} onsaved={(id) => router.go(`nodes/${id}`)} />
   <TagsManager bind:open={tagsOpen} onchange={list.refresh} />
   <GroupDialog bind:open={groupOpen} kind="nodes" label="节点" onsaved={list.refresh} />
 {/if}
