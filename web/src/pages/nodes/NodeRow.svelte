@@ -7,6 +7,7 @@
   import NodeStatusBadge from '$ui/NodeStatusBadge.svelte';
   import StatusBar from '$ui/StatusBar.svelte';
   import TagList from '$ui/TagList.svelte';
+  import { RELAY_STATUS } from './node-logic';
 
   let { node, now }: { node: NodeSummary; now: number } = $props();
   const extra = $derived(node.addresses.filter((address) => !address.primary));
@@ -27,6 +28,11 @@
         {MODE_LABEL[node.desired_mode]}
       </span>
       <span class="truncate text-sm font-medium group-hover:text-accent-text" title={node.name}>{node.name}</span>
+      {#if node.relay}
+        {@const r = node.relay}
+        <span class="shrink-0 rounded-sm px-1 text-2xs {r.state === 'ready' ? 'bg-accent-soft text-accent-text' : 'bg-surface-3 text-warn-text'}"
+          title={r.error || RELAY_STATUS[r.state]}>中继 · {r.members.length} 台{r.state === 'ready' ? '' : ' · ' + RELAY_STATUS[r.state]}</span>
+      {/if}
       <TagList tags={node.tags} />
     </div>
     <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-fg-muted">
@@ -34,6 +40,13 @@
       {:else}<code class="shrink-0 text-fg-muted">{node.addr}</code>{/if}
       {#if extra.length}
         <span class="shrink-0 rounded-sm bg-surface-3 px-1 text-2xs" title={extra.map((address) => address.host).join('、')}>＋{extra.length} IP</span>
+      {/if}
+      {#if node.relay_detached}
+        <span class="truncate text-danger-text">中继已删除，待重新接入</span>
+      {:else if node.relay_pending}
+        <span class="truncate text-warn-text">{node.status === 'new' ? '待接入' : '待切换 · ' + (node.relay_applied_name || '直连')} → {node.relay_name || '直连'}</span>
+      {:else if node.relay_applied_name}
+        <span class="truncate text-accent-text">经 {node.relay_applied_name} 中继</span>
       {/if}
       {#if note}<span class="truncate" title={node.note}>· {note}</span>{/if}
     </div>

@@ -22,8 +22,11 @@ export function startDrag(
   if (event.button !== 0 && event.pointerType === 'mouse') return;
   event.preventDefault();
   const container = (event.currentTarget as HTMLElement).closest('[data-sort-container]') as HTMLElement;
+  const scroller = container.closest<HTMLElement>('[data-sort-scroll]');
   ondrag(key);
   const onMove = (e: PointerEvent) => {
+    if (e.pointerId !== event.pointerId) return;
+    if (!container.isConnected) return onUp();
     const siblings = [...container.querySelectorAll<HTMLElement>(`:scope > ${selector}`)];
     const from = siblings.findIndex((el) => el.dataset.sortKey === key);
     let to = siblings.findIndex((el) => {
@@ -32,18 +35,21 @@ export function startDrag(
     });
     to = to === -1 ? siblings.length - 1 : to > from ? to - 1 : to;
     if (from !== -1 && to !== from) reorder(from, to);
-    if (e.clientY < 60) window.scrollBy(0, -12);
-    else if (e.clientY > window.innerHeight - 60) window.scrollBy(0, 12);
+    const bounds = scroller?.getBoundingClientRect();
+    if (e.clientY < (bounds?.top ?? 0) + 60) (scroller ?? window).scrollBy(0, -12);
+    else if (e.clientY > (bounds?.bottom ?? window.innerHeight) - 60) (scroller ?? window).scrollBy(0, 12);
   };
   const onUp = () => {
     ondrag(null);
     window.removeEventListener('pointermove', onMove);
     window.removeEventListener('pointerup', onUp);
     window.removeEventListener('pointercancel', onUp);
+    window.removeEventListener('blur', onUp);
   };
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
   window.addEventListener('pointercancel', onUp);
+  window.addEventListener('blur', onUp);
 }
 
 /** ↑ and ↓ on a focused handle move its item by one and keep the focus on the handle. */

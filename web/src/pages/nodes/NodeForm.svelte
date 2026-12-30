@@ -16,7 +16,7 @@
   import TagBadge from '$ui/TagBadge.svelte';
   import Textarea from '$ui/Textarea.svelte';
   import AddressEditor from './AddressEditor.svelte';
-  import { autofillDevices, initialRows, isPort, validateRows, type AddressRow, type RowErrors } from './node-logic';
+  import { autofillDevices, initialRows, isPort, RELAY_STATUS, validateRows, type AddressRow, type RowErrors } from './node-logic';
 
   type Props = {
     open?: boolean;
@@ -47,6 +47,7 @@
     relay_enabled: boolean;
     relay_port: number | null;
     relay_ingress: string;
+    relay_listen: string;
     relay_egress: string;
     wake_enabled: boolean;
     wake_port: number | null;
@@ -61,7 +62,7 @@
     note: '',
     ports: '10000-65535',
     quality_port: 33445,
-    relay_id: 0, relay_enabled: false, relay_port: null, relay_ingress: '', relay_egress: AUTO,
+    relay_id: 0, relay_enabled: false, relay_port: null, relay_ingress: '', relay_listen: '', relay_egress: AUTO,
     wake_enabled: false,
     wake_port: 0,
   });
@@ -91,6 +92,7 @@
             relay_enabled: !!node.relay,
             relay_port: node.relay?.port ?? null,
             relay_ingress: node.relay?.ingress ?? '',
+            relay_listen: node.relay?.listen ?? '',
             relay_egress: node.relay?.egress ?? AUTO,
             wake_enabled: node.wake_enabled,
             wake_port: node.wake_port,
@@ -108,6 +110,9 @@
   const passive = $derived(v.desired_mode === 'passive');
   const bound = $derived(node?.relay?.members.length ?? 0);
   const relayNodes = $derived(nodes.filter((n) => n.relay && n.id !== node?.id && n.desired_mode === 'active' && n.status !== 'deleting'));
+  const selectedRelay = $derived(relayNodes.find((n) => n.id === v.relay_id)?.relay);
+  const localIps = $derived([...new Set(node?.network?.addresses.map((a) => a.local))]);
+  const listenList = $props.id();
   const relayAddresses = $derived(v.rows.map((a) => ({
     value: a.id, label: [a.primary ? '主 IP' : a.name || '副 IP', a.host].filter(Boolean).join(' · '),
   })));
@@ -179,7 +184,7 @@
       quality_port: v.quality_port ?? 0,
       relay_id: passive && v.relay_id ? v.relay_id : null,
       relay: !passive && v.relay_enabled
-        ? { ingress: v.relay_ingress || primary.id, egress: v.relay_egress, port: v.relay_port ?? null }
+        ? { ingress: v.relay_ingress || primary.id, listen: v.relay_listen.trim(), egress: v.relay_egress, port: v.relay_port ?? null }
         : null,
       // Wake only exists for passive nodes; the server forces it off otherwise.
       wake_enabled: passive && v.wake_enabled,
@@ -281,10 +286,16 @@
         {#snippet children({ id, invalid })}
           <Select {id} {invalid} class="w-full" bind:value={v.relay_id} options={[
             { value: 0, label: '直连 Server' },
-            ...relayNodes.map((n) => ({ value: n.id, label: [n.name, ...n.tags.map((t) => t.name)].join(' · ') })),
+            ...relayNodes.map((n) => ({ value: n.id, label: [n.name, ...n.tags.map((t) => t.name), RELAY_STATUS[n.relay!.state]].join(' · ') })),
           ]} />
         {/snippet}
       </Field>
+      {#if selectedRelay}
+        <p class="-mt-2 text-xs text-fg-muted">
+          中继入口 <code>{selectedRelay.host}:{selectedRelay.port}</code>
+          {#if selectedRelay.state !== 'ready'}<span class="text-warn-text"> · {selectedRelay.error || '可在监听恢复后同步'}</span>{/if}
+        </p>
+      {/if}
       {#if form.errors.relay}<p class="text-xs text-danger-text" role="alert">{form.errors.relay}</p>{/if}
     {:else}
       <section class="flex flex-col gap-2">
@@ -293,11 +304,23 @@
           {#if bound}<span class="text-xs text-fg-muted">已绑定 {bound} 台，入口和端口已锁定</span>{/if}
         </div>
         {#if v.relay_enabled}
-          <div class="grid gap-2 sm:grid-cols-3">
+          <div class="grid gap-2 sm:grid-cols-2">
             <Field label="中继入口 IP">
               {#snippet children({ id })}
-                <Select {id} class="w-full" disabled={bound > 0} bind:value={v.relay_ingress}
-                  options={[{ value: '', label: '使用主 IP' }, ...relayAddresses]} />
+                <Select {id} class="w-full" disabled={bound > 0} value={v.relay_ingress || primaryId}
+                  onchange={(e) => { v.relay_ingress = e.currentTarget.value; v.relay_listen = ''; }}
+                  options={relayAddresses} />
+              {/snippet}
+            </Field>
+            <Field label="TCP 监听端口">
+              {#snippet children({ id })}
+                <Input {id} type="number" disabled={bound > 0} bind:value={v.relay_port} placeholder="自动分配" step={1} />
+              {/snippet}
+            </Field>
+            <Field label="本机监听 IP" optional>
+              {#snippet children({ id })}
+                <Input {id} mono list={listenList} bind:value={v.relay_listen} placeholder="自动识别" autocomplete="off" />
+                <datalist id={listenList}>{#each localIps as ip (ip)}<option value={ip}></option>{/each}</datalist>
               {/snippet}
             </Field>
             <Field label="中继出口 IP">
@@ -306,13 +329,8 @@
                   options={[{ value: AUTO, label: '系统默认路由' }, ...relayAddresses]} />
               {/snippet}
             </Field>
-            <Field label="TCP 监听端口">
-              {#snippet children({ id })}
-                <Input {id} type="number" disabled={bound > 0} bind:value={v.relay_port} placeholder="自动分配" step={1} />
-              {/snippet}
-            </Field>
           </div>
-          <p class="text-xs text-fg-muted">所有绑定节点共用此端口。已开启 SS2022 时，实际出口由管理代理决定。</p>
+          <p class="text-xs text-fg-muted">所有绑定节点共用入口。NAT 下若无法自动识别，请填写端口映射到的本机 IP。启用 SS2022 后出口由代理决定。</p>
           {#if bound}
             <p class="text-xs text-fg-muted">{nodes.filter((n) => node?.relay?.members.includes(n.id)).map((n) => n.name).join('、')}</p>
           {/if}

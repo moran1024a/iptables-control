@@ -566,6 +566,7 @@ class AccountTests(Fixture, unittest.TestCase):
         for method, path, status in [
             ("GET", "settings", 403), ("GET", f"nodes/{private}", 404), ("GET", "accounts", 403),
             ("PATCH", f"nodes/{shared}", 403), ("POST", f"nodes/{shared}/rekey", 403),
+            ("GET", f"nodes/{shared}/removal", 403), ("POST", f"nodes/{shared}/removal", 403),
             ("PATCH", f"targets/{admin_target}", 404), ("GET", f"topologies/{admin_topology}", 404),
             ("POST", f"topologies/{admin_topology}/action", 404),
             ("GET", f"topologies/{admin_topology}/failover-preview", 404),

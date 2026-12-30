@@ -109,7 +109,7 @@
         <X class="size-4" />
       </button>
     </header>
-    <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
+    <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4" data-sort-scroll>
       {#if open}{@render children()}{/if}
     </div>
     {#if footer}

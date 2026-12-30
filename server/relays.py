@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import time
 
 import errors
 import forwarding
@@ -21,7 +22,7 @@ def binding(c, nid):
 
 def members(c, nid):
     return c.execute(
-        "SELECT n.id,n.name,n.addr,n.key FROM nodes n JOIN relay_clients r ON r.node_id=n.id "
+        "SELECT n.id,n.name,n.addr,n.key,n.last_seen,r.relay_id,r.applied_id FROM nodes n JOIN relay_clients r ON r.node_id=n.id "
         "WHERE r.relay_id=? OR r.applied_id=? ORDER BY n.id", (nid, nid)
     )
 
@@ -38,21 +39,43 @@ def route(c, link):
     return f"{link['node_id']}:{r['node_id']}@{r['host']}:{r['port']}"
 
 
+def pending(link):
+    return bool(link and (link["detached"] or link["relay_id"] != link["applied_id"]))
+
+
+def clients(c, nid):
+    return [dict(id=m["id"], name=m["name"], last_seen=m["last_seen"],
+                 applied=m["applied_id"] == nid, selected=m["relay_id"] == nid) for m in members(c, nid)]
+
+
+def detach(c, rid):
+    # A missing applied hop cannot receive a route change. Keep that distinction
+    # until a fresh installation or a manual sync confirms the replacement.
+    c.execute("UPDATE relay_clients SET applied_id=NULL,detached=1 WHERE applied_id=?", (rid,))
+    c.execute("UPDATE relay_clients SET relay_id=applied_id WHERE relay_id=?", (rid,))
+    c.execute("DELETE FROM relay_clients WHERE relay_id IS NULL AND applied_id IS NULL AND detached=0")
+
+
 def view(c, node):
     """Only used in administrator responses. Never expose a member's credential."""
     nid = node["id"]
     r = listener(c, nid)
     if r:
-        info = {k: r[k] for k in ("ingress", "egress", "host", "port", "state", "error")}
+        info = {k: r[k] for k in ("ingress", "egress", "host", "port", "listen", "bound_ip", "state", "error")}
         info["members"] = [m["id"] for m in members(c, nid)]
         if node["connection_state"] != "connected":
             info.update(state="offline", error="")
+        if info["state"] != "ready":
+            info["bound_ip"] = ""
+        if info["state"] != "error":
+            info["error"] = ""
         return {"relay": info}
     link = binding(c, nid)
     if link:
-        name = c.execute("SELECT name FROM nodes WHERE id=?", (link["relay_id"],)).fetchone()
-        return dict(relay_id=link["relay_id"], relay_route=route(c, link), relay_name=name[0] if name else "",
-                    relay_pending=link["relay_id"] != link["applied_id"])
+        names = dict(c.execute("SELECT id,name FROM nodes WHERE id IN (?,?)", (link["relay_id"], link["applied_id"])))
+        return dict(relay_id=link["relay_id"], relay_route=route(c, link), relay_name=names.get(link["relay_id"], ""),
+                    relay_applied_id=link["applied_id"], relay_applied_name=names.get(link["applied_id"], ""),
+                    relay_detached=bool(link["detached"]), relay_pending=pending(link))
     return {}
 
 
@@ -91,7 +114,11 @@ def save(c, node, body):
             raise errors.UserError("请选择中继入口 IP", "relay")
         a = by_id[ingress]
         host = ipv4(a["host"], "relay")
-        listen = ipv4(a["local"] or host, "relay")
+        listen = value.get("listen", old["listen"] if old and ingress == old["ingress"] else "")
+        if listen != "":
+            if not isinstance(listen, str):
+                raise errors.UserError("请选择本机监听 IP", "relay")
+            listen = ipv4(listen, "relay")
         source = ""
         if egress != node_addresses.AUTO:
             if egress not in by_id:
@@ -113,12 +140,12 @@ def save(c, node, body):
         if old:
             if all(old[k] == v for k, v in values.items()):
                 return
-            if any(old[k] != values[k] for k in ("ingress", "host", "listen", "port")):
+            if any(old[k] != values[k] for k in ("ingress", "host", "port")):
                 ensure_unused(c, nid)
         c.execute("""INSERT INTO node_relays(node_id,ingress,host,listen,port,egress,source)
                      VALUES(:nid,:ingress,:host,:listen,:port,:egress,:source)
                      ON CONFLICT(node_id) DO UPDATE SET ingress=:ingress,host=:host,listen=:listen,
-                     port=:port,egress=:egress,source=:source,state='pending',error=''""", dict(nid=nid, **values))
+                     port=:port,egress=:egress,source=:source,state='pending',bound_ip=''""", dict(nid=nid, **values))
         return
 
     if old or body.get("relay") is not None:
@@ -137,7 +164,7 @@ def save(c, node, body):
         return
     if node["deleting"]:
         raise errors.UserError("删除中的节点不能更换中继", "relay_id")
-    if not desired and not applied:
+    if not desired and not applied and not (link and link["detached"]):
         c.execute("DELETE FROM relay_clients WHERE node_id=?", (nid,))
     else:
         c.execute("""INSERT INTO relay_clients(node_id,relay_id) VALUES(?,?)
@@ -156,9 +183,42 @@ def setup(c, node):
         label = f"ictl-relay-v1:{m['id']}:{rid}".encode()
         secret = hmac.digest(bytes.fromhex(m["key"]), label, "sha256").hex()
         clients.append(dict(id=m["id"], ip=m["addr"], secret=secret))
-    payload = dict(id=rid, listen=r["listen"], source=r["source"], port=r["port"], clients=clients)
+    mapped = next((a["local"] for a in node_addresses.listing(c, node) if a["id"] == r["ingress"]), "")
+    listen = r["listen"] or mapped or r["host"]
+    payload = dict(id=rid, listen=listen, auto_listen=not r["listen"] and listen == r["host"],
+                   source=r["source"], port=r["port"], clients=clients)
     payload["revision"] = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     return payload
+
+
+def record_result(c, plan, data):
+    rid = plan["id"]
+    previous = listener(c, rid)
+    error = str(data.get("error", ""))[:200]
+    bound = ""
+    if not error:
+        try:
+            # rc.2 only supported binding exactly the address in the plan.
+            bound = ipv4(data.get("bound_ip", plan["listen"]), "relay")
+            if not plan["auto_listen"] and bound != plan["listen"]:
+                error = "实际监听 IP 与指定地址不符"
+        except errors.UserError:
+            error = "Agent 返回的中继监听 IP 无效"
+    c.execute("UPDATE node_relays SET state=?,error=?,bound_ip=? WHERE node_id=?",
+              ("error" if error else "ready", error, "" if error else bound, rid))
+    if previous["error"] and not error:
+        # Re-arm expired migrations once on recovery, never on ordinary reconnects.
+        now = int(time.time())
+        clients = c.execute(
+            "SELECT n.* FROM relay_clients r JOIN nodes n ON n.id=r.node_id JOIN wake_jobs w ON w.node_id=n.id "
+            "WHERE r.relay_id=? AND r.applied_id IS NOT r.relay_id AND r.detached=0 "
+            "AND n.deleting=0 AND w.generation=n.desired_generation "
+            "AND (w.state='timeout' OR (w.state='waiting' AND w.started<=?))", (rid, now - wake.TIMEOUT)
+        ).fetchall()
+        for node in clients:
+            if wake.eligible(node):
+                wake.queue(c, node, now)
+    return error
 
 
 def origin(c, node, headers):
@@ -195,4 +255,4 @@ def record_route(c, nid, via):
     if via is None:
         c.execute("DELETE FROM relay_clients WHERE node_id=? AND relay_id IS NULL", (nid,))
     else:
-        c.execute("UPDATE relay_clients SET applied_id=relay_id WHERE node_id=? AND relay_id=?", (nid, via))
+        c.execute("UPDATE relay_clients SET applied_id=relay_id,detached=0 WHERE node_id=? AND relay_id=?", (nid, via))

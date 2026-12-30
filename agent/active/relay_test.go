@@ -21,6 +21,33 @@ import (
 	"github.com/moran1024a/iptables-control/agent/active/relay"
 )
 
+func TestRelayListenIP(t *testing.T) {
+	addrs := func(ips ...string) []net.Addr {
+		var out []net.Addr
+		for _, ip := range ips {
+			out = append(out, &net.IPNet{IP: net.ParseIP(ip)})
+		}
+		return out
+	}
+	const public = "192.0.2.8"
+	for _, tc := range []struct {
+		name  string
+		local []net.Addr
+		want  string
+	}{
+		{"exact", addrs("10.0.0.1", "10.1.0.2", public), public},
+		{"NAT", addrs("127.0.0.1", "169.254.1.2", "2001:db8::1", "10.0.0.1", "10.0.0.1"), "10.0.0.1"},
+		{"different public", addrs("192.0.2.9"), "192.0.2.9"},
+		{"ambiguous", addrs("10.0.0.1", "10.1.0.2"), ""},
+		{"empty", addrs("127.0.0.1", "::1", "0.0.0.0"), ""},
+	} {
+		got, err := relayListenIP(public, tc.local)
+		if got != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("%s: got %q, %v", tc.name, got, err)
+		}
+	}
+}
+
 func TestSharedManagementRelay(t *testing.T) {
 	dir := t.TempDir()
 	for name, out := range map[string]string{"nft": "echo '{\"nftables\":[]}'", "ss": ":", "iptables-save": ":"} {
@@ -62,7 +89,7 @@ func TestSharedManagementRelay(t *testing.T) {
 		t.Fatal("did not reject occupied port")
 	}
 	busy.Close()
-	if result := m.setup(context.Background(), cfg); result["error"] != nil {
+	if result := m.setup(context.Background(), cfg); result["error"] != nil || result["bound_ip"] != "127.0.0.1" {
 		t.Fatal(result)
 	}
 	request := func(node, credential int64) bool {

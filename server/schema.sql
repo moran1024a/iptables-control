@@ -255,9 +255,10 @@ CREATE INDEX probe_binding_history ON probe_bindings(scope,owner_id,section,prot
 CREATE TABLE IF NOT EXISTS node_relays (
  node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
  ingress TEXT NOT NULL, host TEXT NOT NULL, listen TEXT NOT NULL, port INTEGER NOT NULL,
- egress TEXT NOT NULL, source TEXT NOT NULL,
+ egress TEXT NOT NULL, source TEXT NOT NULL, bound_ip TEXT NOT NULL DEFAULT '',
  state TEXT NOT NULL DEFAULT 'pending', error TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS relay_clients (
  node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
  relay_id INTEGER REFERENCES node_relays(node_id),
- applied_id INTEGER REFERENCES node_relays(node_id));
+ applied_id INTEGER REFERENCES node_relays(node_id),
+ detached INTEGER NOT NULL DEFAULT 0);

@@ -112,7 +112,7 @@ def sync(conn, node, fields, source_ip, now=None, *, observe=True, observe_only=
         return {"proto": "2", "action": "pause", "mode": "passive"}
     if phase == "begin" and fields.get("relay_v") == "1" and node["desired_mode"] == "passive":
         link = relays.binding(conn, node["id"])
-        if link and link["relay_id"] != link["applied_id"]:
+        if relays.pending(link):
             return {"proto": "2", "action": "relay"}
     if observe:
         observe_report(conn, node, fields, source_ip, now, health, err, skew, agent, proto)

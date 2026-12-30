@@ -10,6 +10,7 @@ import lifecycle
 import network_quality
 import node_state
 import node_addresses
+import node_removal
 import node_visibility
 import node_tags
 import node_sync
@@ -225,6 +226,7 @@ class Resources:
             "telemetry": agent_v3.telemetry(conn, node_id),
             "node": {
                 **self.node_brief(conn, n, now),
+                **({"relay_clients": relays.clients(conn, node_id)} if relays.listener(conn, node_id) else {}),
                 "network": node_addresses.network(conn, node_id),
                 "bar": node_state.node_bar(conn, n, now),
                 "key": n["key"],
@@ -393,6 +395,13 @@ class Resources:
         lifecycle.add_event(conn, node_id, "发起立即同步")
         node_sync.retry_nodes(conn, [node_id])
         return {"wake": wake.summary(conn, database.get_node(conn, node_id))}
+
+    def api_node_removal(self, conn, body, node_id):
+        return node_removal.review(conn, node_id)[0]
+
+    @node_sync.track_mutation
+    def api_node_force_delete(self, conn, body, node_id):
+        return node_removal.remove(conn, node_id, body.get("confirm"))
 
     @node_sync.track_mutation
     def api_node_del(self, conn, body, node_id):

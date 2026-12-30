@@ -32,6 +32,7 @@ type managementRelay struct {
 type relayConfig struct {
 	ID                       int64
 	Revision, Listen, Source string
+	AutoListen               bool `json:"auto_listen"`
 	Port                     int
 	Clients                  []struct {
 		ID         int64
@@ -74,8 +75,38 @@ func (m *managementRelay) setup(ctx context.Context, body any) M {
 	if err = m.configure(ctx, cfg); err != nil {
 		m.stop()
 		result["error"] = err.Error()
+	} else {
+		result["bound_ip"] = m.listener.Addr().(*net.TCPAddr).IP.String()
 	}
 	return result
+}
+
+// A provider can deliver several public addresses to one private interface.
+// Never turn an ambiguous choice or an explicit binding into a wildcard.
+func relayListenIP(want string, addresses []net.Addr) (string, error) {
+	candidate := ""
+	ambiguous := false
+	for _, address := range addresses {
+		a, ok := address.(*net.IPNet)
+		if !ok || a.IP.To4() == nil || !a.IP.IsGlobalUnicast() {
+			continue
+		}
+		ip := a.IP.String()
+		if ip == want {
+			return want, nil
+		}
+		if candidate != "" && candidate != ip {
+			ambiguous = true
+		}
+		candidate = ip
+	}
+	if candidate == "" {
+		return "", errors.New("未找到可用于中继的本机 IPv4 地址")
+	}
+	if ambiguous {
+		return "", errors.New("入口 IP 未绑定到本机，存在多个本机地址，请指定中继监听 IP")
+	}
+	return candidate, nil
 }
 
 func (m *managementRelay) configure(ctx context.Context, cfg relayConfig) error {
@@ -83,6 +114,16 @@ func (m *managementRelay) configure(ctx context.Context, cfg relayConfig) error 
 	ip := net.ParseIP(cfg.Listen)
 	if cfg.ID <= 0 || ip.To4() == nil || ip.IsUnspecified() || ip.IsMulticast() || cfg.Port < 1 || cfg.Port > 65535 {
 		return invalid
+	}
+	if cfg.AutoListen {
+		addresses, err := net.InterfaceAddrs()
+		if err != nil {
+			return errors.New("无法读取中继节点的本机 IP")
+		}
+		cfg.Listen, err = relayListenIP(cfg.Listen, addresses)
+		if err != nil {
+			return err
+		}
 	}
 	p := &relayPolicy{id: cfg.ID, client: m.client, peers: make(map[string]map[int64][]byte)}
 	for _, c := range cfg.Clients {
@@ -149,7 +190,7 @@ func (m *managementRelay) configure(ctx context.Context, cfg relayConfig) error 
 	}
 	ln, err := net.Listen("tcp4", addr)
 	if err != nil {
-		return errors.New("中继监听失败，请检查本机入口 IP 和端口")
+		return fmt.Errorf("无法监听 %s，请检查本机监听 IP 和端口", addr)
 	}
 	m.replace(p)
 	m.listener = ln

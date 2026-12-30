@@ -240,6 +240,7 @@ ROUTES = _routes([
     ("accounts/{id}/login", {"POST": "login_as_child"}),
     ("nodes", {"GET": "api_nodes", "POST": "api_node_add"}),
     ("nodes/{id}", {"GET": "api_node_get", "PATCH": "api_node_edit", "DELETE": "api_node_del"}),
+    ("nodes/{id}/removal", {"GET": "api_node_removal", "POST": "api_node_force_delete"}),
     ("nodes/{id}/rekey", {"POST": "api_node_rekey"}),
     ("nodes/{id}/sync", {"POST": "api_node_sync"}),
     ("nodes/{id}/tunnel", {"POST": "api_node_tunnel_save", "DELETE": "api_node_tunnel_delete"}),

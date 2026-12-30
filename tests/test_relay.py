@@ -15,6 +15,7 @@ import api
 import database
 import errors
 import forwarding
+import migrations
 import relays
 import security
 import settings
@@ -33,6 +34,74 @@ class RelayTests(Fixture, unittest.TestCase):
     def bind(self, rid):
         self.call("api_node_edit", {"relay_id": rid}, self.p)
 
+    def test_upgrade_nat_rearms_only_expired_migration_once(self):
+        r, p = self.r, self.p
+        with self.db:
+            self.db.execute("UPDATE nodes SET wake_enabled=1,wake_port=9999 WHERE id=?", (p,))
+        self.bind(r)
+        with self.db:
+            self.db.execute("UPDATE wake_jobs SET state='timeout' WHERE node_id=?", (p,))
+            self.db.execute("ALTER TABLE node_relays DROP COLUMN bound_ip")
+            self.db.execute("ALTER TABLE relay_clients DROP COLUMN detached")
+            self.db.execute("UPDATE node_relays SET listen=host,state='error',error='bind failed'")
+            self.db.execute("PRAGMA user_version=613")
+        self.db.close()
+        self.db = migrations.init_db()
+        plan = relays.setup(self.db, database.get_node(self.db, r))
+        self.assertTrue(plan["auto_listen"])
+        self.assertEqual(plan["port"], 10008)
+        route = relays.route(self.db, relays.binding(self.db, p))
+        self.assertTrue(route.endswith(f"@{plan['listen']}:10008"))
+        with self.db:
+            relays.record_result(self.db, plan, {"bound_ip": "10.2.0.3"})
+            self.assertEqual(relays.listener(self.db, r)["bound_ip"], "10.2.0.3")
+            self.assertEqual(self.db.execute("SELECT state FROM wake_jobs").fetchone()[0], "waiting")
+            self.db.execute("UPDATE wake_jobs SET state='timeout'")
+            relays.record_result(self.db, plan, {"bound_ip": "10.2.0.3"})
+            self.assertEqual(self.db.execute("SELECT state FROM wake_jobs").fetchone()[0], "timeout")
+        self.assertEqual(relays.route(self.db, relays.binding(self.db, p)), route)
+        self.assertEqual(self.call("api_node_get", {}, r)["node"]["relay_clients"][0]["id"], p)
+
+    def test_listen_override_and_order_do_not_change_public_route(self):
+        r = self.r
+        self.bind(r)
+        before = database.get_node(self.db, r)
+        addresses = [dict(id="lan", host="10.2.0.3", primary=False),
+                     dict(id="main", host=before["addr"], primary=True)]
+        self.call("api_node_edit", dict(addresses=addresses, relay=dict(listen="10.2.0.3")), r)
+        node = self.call("api_node_get", {}, r)["node"]
+        self.assertEqual([a["id"] for a in node["addresses"]], ["lan", "main"])
+        self.assertEqual(node["addr"], before["addr"])
+        self.assertEqual(database.get_node(self.db, r)["desired_generation"], before["desired_generation"])
+        plan = relays.setup(self.db, before)
+        self.assertEqual(plan["listen"], "10.2.0.3")
+        self.assertFalse(plan["auto_listen"])
+        self.assertEqual(node["relay"]["host"], before["addr"])
+        with self.assertRaises(errors.UserError):
+            self.call("api_node_edit", dict(relay=dict(listen="0.0.0.0")), r)
+        with self.db:
+            self.assertTrue(relays.record_result(self.db, plan, {"bound_ip": "10.2.0.4"}))
+            self.assertFalse(relays.record_result(self.db, plan, {}))
+        self.call("api_node_edit", dict(relay=dict(listen="")), r)
+        self.assertTrue(relays.setup(self.db, before)["auto_listen"])
+
+    def test_recovery_does_not_wake_manual_confirmed_or_already_waiting_clients(self):
+        r, manual = self.r, self.p
+        confirmed, waiting = self.node(), self.node()
+        self.ready(confirmed, waiting, mode="passive")
+        for nid in [confirmed, waiting]:
+            self.call("api_node_edit", dict(wake_enabled=True, wake_port=9999, relay_id=r), nid)
+        self.bind(r)
+        with self.db:
+            relays.record_route(self.db, confirmed, r)
+            self.db.execute("UPDATE wake_jobs SET state='timeout' WHERE node_id=?", (confirmed,))
+            before = list(self.db.execute("SELECT * FROM wake_jobs ORDER BY node_id"))
+            plan = relays.setup(self.db, database.get_node(self.db, r))
+            relays.record_result(self.db, plan, {"error": "bind failed"})
+            relays.record_result(self.db, plan, {"bound_ip": "10.1.0.2"})
+            self.assertEqual(list(self.db.execute("SELECT * FROM wake_jobs ORDER BY node_id")), before)
+            self.assertFalse(self.db.execute("SELECT 1 FROM wake_jobs WHERE node_id=?", (manual,)).fetchone())
+
     def test_ports_addresses_and_admin_only(self):
         r = self.r
         node = database.get_node(self.db, r)
@@ -47,6 +116,7 @@ class RelayTests(Fixture, unittest.TestCase):
             dict(id="lan", host="10.12.0.1", local="10.12.0.2")],
             relay=dict(ingress="lan", egress="main")), r)
         plan = relays.setup(self.db, node)
+        self.assertFalse(plan["auto_listen"])
         self.assertEqual((plan["source"],plan["listen"],plan["port"]),(node["addr"],"10.12.0.2",10008))
         self.bind(r)
         self.assertEqual(self.call("api_node_get", {}, self.p)["node"]["relay_route"],
@@ -173,6 +243,19 @@ class RelayWebsocketTests(Fixture,unittest.IsolatedAsyncioTestCase):
                     break
                 await asyncio.sleep(.02)
             self.assertEqual(relays.listener(self.db, a)["error"], "端口冲突")
+            self.call("api_node_edit", {"relay": {"listen": "10.1.0.2"}}, a)
+            app["hub"].notify()
+            corrected = await next_setup()
+            self.assertFalse(corrected["auto_listen"])
+            await ws.send_json(dict(type="relay_result", session=session, revision=corrected["revision"],
+                                    bound_ip="10.1.0.2"))
+            await ws.send_json(dict(type="relay_result", session=session, revision=changed["revision"], error="旧回执"))
+            for _ in range(150):
+                if relays.listener(self.db, a)["state"] == "ready":
+                    break
+                await asyncio.sleep(.02)
+            view = self.call("api_node_get", {}, a)["node"]["relay"]
+            self.assertEqual((view["bound_ip"], view["state"], view["host"]), ("10.1.0.2", "ready", node["addr"]))
             self.call("api_node_edit",{"relay_id":None},p)
             self.call("api_node_edit",{"relay":None},a)
             app["hub"].notify()

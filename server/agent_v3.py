@@ -407,7 +407,7 @@ def manage(conn, node, data, *, via=None):
             extra = f"manager_sha256={manager_digest}\npassive_sha256={passive_digest}\n"
         if node["desired_mode"] == "passive" and data.get("relay_v") == "1":
             link = relays.binding(conn, node["id"])
-            pending = bool(link and link["relay_id"] != link["applied_id"])
+            pending = relays.pending(link)
             extra += f"relay_route={relays.route(conn, link)}\nrelay_pending={int(pending)}\n"
         return f"proto=2\nmode={node['desired_mode']}\ninstalled={node['installed_agent']}\ninstallation_id={node['installation_id'] or ''}\n{extra}"
     if action == "wake-assets":

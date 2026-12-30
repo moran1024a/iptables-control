@@ -10,7 +10,7 @@
   import { href, router } from '$lib/router.svelte';
   import { MODE_LABEL } from '$lib/status';
   import { toast } from '$lib/toast.svelte';
-  import type { NodeDeleted, NodeDetail, NodesList } from '$lib/types';
+  import type { NodeDeleted, NodeDetail, NodeRemoval, NodesList } from '$lib/types';
   import Alert from '$ui/Alert.svelte';
   import Button from '$ui/Button.svelte';
   import Card from '$ui/Card.svelte';
@@ -24,7 +24,7 @@
   import DiagnosticsDialog from './DiagnosticsDialog.svelte';
   import InstallPanel from './InstallPanel.svelte';
   import KeyDialog from './KeyDialog.svelte';
-  import { AGENT_UPDATE_TEXT, installed, rulePort } from './node-logic';
+  import { AGENT_UPDATE_TEXT, RELAY_STATUS, installed, rulePort } from './node-logic';
   import NodeForm from './NodeForm.svelte';
   import NodeStatusCard from './NodeStatusCard.svelte';
   import TelemetryPanel from './TelemetryPanel.svelte';
@@ -155,40 +155,62 @@
     if (!ok) return;
     busy = 'delete';
     try {
-      try {
-        deleted(await del<NodeDeleted>(`nodes/${id}`));
-      } catch (err) {
-        if (!(err instanceof ApiError && err.status === 409 && err.field === 'force')) throw err;
-        const force = await confirm({
-          title: '强制删除节点',
-          body: `${err.message}。如果节点 ${label} 已永久失联，可以强制删除：记录会直接删除，节点上的规则不会被清理。`,
-          confirmLabel: '强制删除',
-          danger: true,
-        });
-        if (force) deleted(await del<NodeDeleted>(`nodes/${id}?force=1`));
-      }
+      deleted(await del<NodeDeleted>(`nodes/${id}`));
     } catch (err) {
-      toast.error(errorMessage(err));
+      if (err instanceof ApiError && err.status === 409 && err.field === 'force') {
+        await confirmRemoval(id);
+      } else toast.error(errorMessage(err));
     } finally {
       busy = '';
     }
   }
+
   async function forceRemove() {
     if (busy || !node) return;
-    const ok = await confirm({
-      title: '强制删除节点',
-      body: `节点 ${label} 尚未确认清空规则。强制删除会直接删除记录，节点上的规则不会被清理。`,
-      confirmLabel: '强制删除',
-      danger: true,
-    });
-    if (!ok) return;
     busy = 'delete';
     try {
-      deleted(await del<NodeDeleted>(`nodes/${id}?force=1`));
-    } catch (err) {
-      toast.error(errorMessage(err));
+      await confirmRemoval(id);
     } finally {
       busy = '';
+    }
+  }
+
+  async function confirmRemoval(nid: number) {
+    try {
+      const path = `nodes/${nid}/removal`;
+      const review = await get<NodeRemoval>(path);
+      if (gone || nid !== id) return;
+      const detail = [];
+      const actions = { remove: '移除', reroute: '改道', cleanup: '清理旧规则' };
+      for (const link of review.links) {
+        detail.push(`${link.remove ? '删除' : '调整'}链路「${link.name}」 · ${link.owner || '管理员'}`);
+        for (const cfg of link.configurations) {
+          const subs = cfg.subscriptions.length ? ` · 涉及 ${cfg.subscriptions.length} 个订阅` : '';
+          detail.push(`  ${actions[cfg.action]} · C${String(cfg.id).padStart(4, '0')} ${cfg.name}${subs}`);
+        }
+      }
+      if (review.accounts.length) detail.push('撤销授权 · ' + review.accounts.map((a) => a.username).join('、'));
+      if (review.tunnel) detail.push('移除该节点的隧道配置');
+      for (const client of review.clients) {
+        detail.push((client.applied_id === nid ? '需重新接入' : '取消待切换') + ' · ' + client.name);
+      }
+      if (!(await confirm({
+        title: '核对强制删除范围',
+        body: `将立即删除节点「${review.name}」。仍可达的配置保留原编号，无法到达的配置将从订阅中移除。`,
+        detail: detail.join('\n') || '没有关联链路、授权或中继客户端',
+        confirmLabel: '继续',
+        danger: true,
+      }))) return;
+      if (!(await confirm({
+        title: '强制删除节点',
+        body: `确定删除「${review.name}」及上述关联项？此操作无法撤销。原机器上的 Agent 和规则仍需手动清理。`,
+        confirmLabel: '确认强制删除',
+        danger: true,
+      })) || gone || nid !== id) return;
+      deleted(await post<NodeDeleted>(path, { confirm: review.confirm }));
+    } catch (err) {
+      toast.error(errorMessage(err));
+      void poll.refresh();
     }
   }
 
@@ -198,11 +220,8 @@
     if (canDiagnose) items.push({ label: '节点诊断', icon: Stethoscope, onselect: () => (diagnosticsOpen = true) });
     items.push({ label: '重置密钥', icon: KeyRound, onselect: rekey, disabled: !!busy });
     items.push('separator');
-    items.push(
-      node?.status === 'deleting'
-        ? { label: '强制删除', icon: Trash2, onselect: forceRemove, danger: true, disabled: !!busy }
-        : { label: '删除', icon: Trash2, onselect: remove, danger: true, disabled: !!busy },
-    );
+    if (node?.status !== 'deleting') items.push({ label: '删除', icon: Trash2, onselect: remove, danger: true, disabled: !!busy });
+    items.push({ label: '强制删除', icon: Trash2, onselect: forceRemove, danger: true, disabled: !!busy });
     return items;
   });
 </script>
@@ -307,20 +326,51 @@
     {/if}
 
     {#if node.relay || node.relay_route}
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border bg-surface px-3 py-2 text-xs">
-        <span class="font-medium">管理中继</span>
+      <section class="rounded-md border bg-surface px-3 py-2 text-xs">
         {#if node.relay}
           {@const r = node.relay}
-          <span class="font-mono">{r.host}:{r.port}</span>
-          <span class="text-fg-muted">已绑定 {r.members.length} 台</span>
-          <span class={r.state === 'error' ? 'text-danger-text' : 'text-fg-muted'}>
-            {r.error || ({ offline: '未连接', pending: '等待 Agent 确认', ready: '监听中', error: '启动失败' })[r.state]}
-          </span>
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <strong>管理中继</strong>
+            <span class={r.state === 'ready' ? 'text-accent-text' : r.state === 'error' ? 'text-danger-text' : 'text-fg-muted'}>
+              {RELAY_STATUS[r.state]}
+            </span>
+            <span>对外入口 <code>{r.host}:{r.port}</code></span>
+            <span>本机监听 <code>{r.bound_ip || r.listen || '自动识别'}</code></span>
+            <span class="text-fg-muted">已绑定 {r.members.length} 台</span>
+          </div>
+          {#if r.error}<p class="mt-1 break-all text-danger-text">{r.error}</p>{/if}
+          {#if node.relay_clients?.length}
+            <details class="mt-2 border-t pt-2">
+              <summary class="cursor-pointer text-fg-muted">查看绑定的被动节点</summary>
+              <ul class="mt-1 max-h-64 divide-y overflow-auto">
+                {#each node.relay_clients as client (client.id)}
+                  <li class="flex flex-wrap items-center gap-2 py-1.5">
+                    <a class="truncate text-accent-text hover:underline" href={href(`nodes/${client.id}`)}>{client.name}</a>
+                    <span class={client.applied && client.selected ? '' : 'text-warn-text'}>
+                      {client.applied ? client.selected ? '已确认' : '等待迁出' : '等待接入'}
+                    </span>
+                    <span class="ml-auto text-fg-muted">{client.last_seen ? '最近同步 ' + ago(client.last_seen, now) : '尚未同步'}</span>
+                  </li>
+                {/each}
+              </ul>
+            </details>
+          {/if}
         {:else}
-          <span>{node.relay_name || '直连 Server'}</span>
-          {#if node.relay_pending}<span class="text-fg-muted">等待同步确认</span>{/if}
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <strong>管理路径</strong>
+            {#if node.relay_detached}
+              <span class="text-danger-text">原中继已删除，请用一键接入命令重新同步</span>
+            {:else if node.relay_applied_id}
+              <a href={href(`nodes/${node.relay_applied_id}`)} class="text-accent-text hover:underline">经 {node.relay_applied_name} 中继</a>
+            {:else}
+              <span>{node.first_seen ? '直连 Server' : '尚未接入'}</span>
+            {/if}
+            {#if node.relay_pending}
+              <span class="text-warn-text">→ {node.relay_name || '直连 Server'} · 等待同步确认</span>
+            {/if}
+          </div>
         {/if}
-      </div>
+      </section>
     {/if}
 
     {#if !ready && node.status !== 'deleting'}

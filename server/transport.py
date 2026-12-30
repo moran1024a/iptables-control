@@ -233,7 +233,7 @@ class AgentSession:
     def connected(self, c):
         if not self.current():
             return
-        c.execute("UPDATE node_relays SET state='pending',error='' WHERE node_id=?", (self.nid,))
+        c.execute("UPDATE node_relays SET state='pending',bound_ip='' WHERE node_id=?", (self.nid,))
         c.execute(
             "UPDATE nodes SET installation_id=?,boot_id=?,capabilities=?,connection_state='connected',"
             "runtime_state='unknown',runtime_error='',runtime_at=0 WHERE id=?",
@@ -350,10 +350,8 @@ class AgentSession:
                 return
             current = relays.setup(c, self.node)
             if current and current["revision"] == self.relay_revision:
-                error = str(data.get("error", ""))[:200]
+                error = relays.record_result(c, current, data)
                 self.relay_retry = time.monotonic() + 30 if error else None
-                c.execute("UPDATE node_relays SET state=?,error=? WHERE node_id=?",
-                          ("error" if error else "ready", error, self.nid))
         await self.hub.database(record)
 
     async def on_heartbeat(self, data):

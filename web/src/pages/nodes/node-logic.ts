@@ -6,6 +6,8 @@ import { AUTO, type MetricWindow, type NodeAddress, type NodeDetail, type NodeRu
 type Node = NodeDetail['node'];
 type Network = Node['network'];
 
+export const RELAY_STATUS = { offline: '离线', pending: '等待监听', ready: '监听中', error: '监听失败' };
+
 /** Address the agent syncs with: the configured public URL, else wherever the panel is open. */
 export const syncUrl = (publicUrl: string, syncPath: string, origin: string) => (publicUrl || origin) + syncPath;
 

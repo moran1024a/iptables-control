@@ -1,5 +1,6 @@
 <script lang="ts">
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import GripVertical from '@lucide/svelte/icons/grip-vertical';
   import Plus from '@lucide/svelte/icons/plus';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import { tick } from 'svelte';
@@ -7,6 +8,7 @@
   import Button from '$ui/Button.svelte';
   import Field from '$ui/Field.svelte';
   import Input from '$ui/Input.svelte';
+  import { keyMove, move, startDrag } from '$ui/drag-sort';
   import { autofillDevices, emptyRow, MAX_SECONDARY, type AddressRow, type RowErrors } from './node-logic';
 
   type Props = {
@@ -22,6 +24,10 @@
   };
   let { rows = $bindable(), network = null, errors = {}, advanced = $bindable({}), error = '' }: Props = $props();
   const uid = $props.id();
+  let dragging = $state<string | null>(null);
+  function reorder(from: number, to: number) {
+    rows = move(rows, from, to);
+  }
   const locals = $derived([...new Set((network?.addresses ?? []).map((a) => a.local).filter(Boolean))]);
   const devices = $derived([...new Set((network?.addresses ?? []).map((a) => a.device).filter(Boolean))]);
   const full = $derived(rows.filter((row) => !row.primary).length >= MAX_SECONDARY);
@@ -54,13 +60,22 @@
 <datalist id="{uid}-locals">{#each locals as value (value)}<option {value}></option>{/each}</datalist>
 <datalist id="{uid}-devices">{#each devices as value (value)}<option {value}></option>{/each}</datalist>
 
-<div class="flex flex-col gap-2">
+<div class="flex flex-col gap-2" data-sort-container>
   {#each rows as row, index (row.id)}
     {@const rowErrors = errors[row.id] ?? {}}
     {@const open = !!advanced[row.id]}
-    <fieldset class="rounded-lg border bg-surface-2/40 p-3 {row.primary ? 'border-accent/40' : ''}">
-      <legend class="sr-only">{row.primary ? '主 IP' : `副 IP ${index}`}</legend>
+    <fieldset data-sort-address data-sort-key={row.id}
+      class="min-w-0 rounded-lg border p-3 {dragging === row.id ? 'border-accent bg-accent-soft' : 'bg-surface-2/40'} {row.primary ? 'border-accent/40' : ''}">
+      <legend class="sr-only">{row.primary ? '主 IP' : '副 IP'} · 第 {index + 1} 项</legend>
       <div class="mb-2 flex items-center gap-2">
+        {#if rows.length > 1}
+          <button type="button" aria-label="移动地址 {row.host || index + 1}" title="拖动排序，或聚焦后按 ↑ ↓"
+            class="-my-1 -ml-1 cursor-grab touch-none rounded p-1 text-fg-muted hover:bg-surface-3 active:cursor-grabbing"
+            onpointerdown={(event) => startDrag(event, row.id, '[data-sort-address]', reorder, (key) => (dragging = key))}
+            onkeydown={(event) => keyMove(event, index, reorder)}>
+            <GripVertical class="size-4" />
+          </button>
+        {/if}
         {#if row.primary}
           <span class="rounded-sm bg-accent-soft px-1.5 text-xs leading-5 font-medium text-accent-text">主 IP</span>
           <span class="truncate text-xs text-fg-muted">其他节点默认连接此地址，可填域名</span>

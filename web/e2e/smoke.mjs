@@ -123,6 +123,15 @@ try {
   const nodeDialog = page.getByRole('dialog', { name: '新增节点' });
   await nodeDialog.getByLabel('名称', { exact: true }).fill('冒烟测试节点');
   await nodeDialog.getByLabel('IP 地址或域名').fill('192.0.2.200');
+  await nodeDialog.getByRole('button', { name: '添加副 IP' }).click();
+  await nodeDialog.getByLabel('IP 地址', { exact: true }).fill('10.1.0.3');
+  const firstAddress = nodeDialog.locator('[data-address-host]').first();
+  const handle = nodeDialog.getByRole('button', { name: '移动地址 10.1.0.3' });
+  await handle.dragTo(nodeDialog.getByRole('button', { name: '移动地址 192.0.2.200' }));
+  assert(await firstAddress.inputValue() === '10.1.0.3', 'dragging a secondary above the primary works');
+  await handle.press('ArrowDown');
+  assert(await firstAddress.inputValue() === '192.0.2.200', 'arrow keys reorder IPs');
+  await handle.press('ArrowUp');
   await nodeDialog.getByLabel('可作为中继节点').check();
   await nodeDialog.getByLabel('TCP 监听端口').fill('36543');
   await nodeDialog.getByRole('button', { name: '保存' }).click();
@@ -132,6 +141,12 @@ try {
 
   step = 'bind passive node to management relay';
   await page.getByText('192.0.2.200:36543', { exact: true }).first().waitFor();
+  const relayPage = new URL(page.url()).hash;
+  await page.getByRole('button', { name: '编辑', exact: true }).click();
+  const editNode = page.getByRole('dialog', { name: '编辑节点' });
+  assert(await editNode.locator('[data-address-host]').first().inputValue() === '10.1.0.3', 'address order persists');
+  assert(await editNode.getByLabel('IP 地址或域名').inputValue() === '192.0.2.200', 'sorting keeps the primary');
+  await editNode.getByRole('button', { name: '取消' }).click();
   await go('#/nodes');
   await page.getByRole('button', { name: '新增节点' }).click();
   await nodeDialog.getByLabel('名称', { exact: true }).fill('被动中继测试');
@@ -139,10 +154,30 @@ try {
   await nodeDialog.getByLabel('同步模式').selectOption('passive');
   const relays = nodeDialog.getByLabel('管理中继');
   assert((await relays.locator('option').count()) === 2, 'only enabled relays and direct mode are selectable');
-  await relays.selectOption({ label: '冒烟测试节点' });
+  await relays.selectOption({ label: '冒烟测试节点 · 离线' });
   await nodeDialog.getByRole('button', { name: '保存' }).click();
   await heading('被动中继测试').waitFor();
   await page.getByText(/--relay .*@192\.0\.2\.200:36543/).first().waitFor();
+  await page.getByText(/冒烟测试节点 · 等待同步确认/).waitFor();
+  await go(relayPage);
+  await page.getByText('查看绑定的被动节点').click();
+  await page.getByRole('link', { name: '被动中继测试' }).waitFor();
+  await page.getByRole('button', { name: '编辑', exact: true }).click();
+  assert(await editNode.getByLabel('中继入口 IP').isDisabled(), 'bound ingress locked');
+  await editNode.getByLabel('本机监听 IP').fill('10.1.0.3');
+  await editNode.getByRole('button', { name: '保存' }).click();
+  await page.getByText('本机监听 10.1.0.3').first().waitFor();
+
+  step = 'force delete with affected relay clients';
+  await page.getByRole('button', { name: '更多操作' }).first().click();
+  await page.getByText('强制删除', { exact: true }).click();
+  await page.getByText(/取消待切换 · 被动中继测试/).waitFor();
+  await page.getByRole('button', { name: '继续', exact: true }).click();
+  await page.getByRole('button', { name: '确认强制删除' }).click();
+  await page.waitForURL(/#\/nodes$/);
+  await page.getByRole('heading', { name: '节点', level: 1, exact: true }).waitFor();
+  await page.getByRole('link', { name: /被动中继测试/ }).waitFor();
+  assert(await page.getByRole('link', { name: /冒烟测试节点/ }).count() === 0, 'deleted relay is removed');
 
   step = 'targets';
   await go('#/targets');
@@ -397,7 +432,7 @@ try {
   await page.getByRole('button', { name: '登录', exact: true }).waitFor();
   assert((await page.request.get(server.url + 'api/nodes')).status() === 401, 'session ended on the server');
 } catch (error) {
-  problems.push(`[${step}] ${error.message.split('\n')[0]}`);
+  problems.push(`[${step}] ${error.message.split('\n').slice(0, 4).join('\n')}`);
 } finally {
   await browser.close();
   server.stop();

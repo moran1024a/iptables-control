@@ -33,12 +33,12 @@ export interface NodesList { now: Epoch; kind: 'forward'; groups: Group[]; nodes
 
 export type TrafficQuota = { limit_gb: number | null; used: string; remaining: string | null; exhausted: boolean };
 
-export type NodeSummary = Pick<NodeBrief, 'id' | 'name' | 'note' | 'weight' | 'tags' | 'addr' | 'group_id' | 'status' | 'last_seen' | 'desired_mode'> & {
+export type NodeSummary = Pick<NodeBrief, 'id' | 'name' | 'note' | 'weight' | 'tags' | 'addr' | 'group_id' | 'status' | 'last_seen' | 'desired_mode'
+  | 'relay' | 'relay_name' | 'relay_pending' | 'relay_applied_name' | 'relay_detached'> & {
   addresses: Pick<NodeAddress, 'id' | 'name' | 'host' | 'primary'>[];
   bar: NodeBar;
   manual_required?: boolean;
   err?: string;
-  relay?: NodeBrief['relay'];
   wake?: NodeBrief['wake'];
   traffic_quota?: TrafficQuota | null;
   addresses_hidden?: boolean;
@@ -64,9 +64,12 @@ export interface NodeBrief {
   backend: string;                                     // 'iptables' | 'nftables'
   connection_state: 'unknown' | 'connected' | 'disconnected' | 'paused';
   quality_port: number;                                // UDP probe port, 0 = probing disabled (default 33445)
-  relay?: { ingress: string; egress: string; host: string; port: number; members: number[]; state: 'offline' | 'pending' | 'ready' | 'error'; error: string };
+  relay?: { ingress: string; egress: string; host: string; listen: string; bound_ip: string; port: number; members: number[]; state: 'offline' | 'pending' | 'ready' | 'error'; error: string };
   relay_id?: number | null;
   relay_name?: string;
+  relay_applied_id?: number | null;
+  relay_applied_name?: string;
+  relay_detached?: boolean;
   relay_route?: string;
   relay_pending?: boolean;
   wake_enabled: boolean; wake_port: number;            // remote wake, only meaningful for passive nodes
@@ -90,7 +93,7 @@ export interface NodeCreate {
   addresses?: NodeAddressInput[];  // default []: server creates primary "main" from addr
   weight?: number;                 // integer -100000..100000 (strings rejected)
   tag_ids?: number[];
-  relay?: { ingress: string; egress: string; port: number | null } | null;
+  relay?: { ingress: string; egress: string; listen: string; port: number | null } | null;
   relay_id?: number | null;
   wake_enabled?: boolean;          // must be a real boolean; forced false unless passive
   wake_port?: number;              // 0 or 1..65535; required non-zero when enabled; must not collide with forwards
@@ -104,6 +107,18 @@ export interface NodeAddressInput {
 }
 export type NodeCreated = { id: number };
 
+export interface NodeRemoval {
+  name: string;
+  confirm: string;
+  accounts: { username: string }[];
+  clients: { id: number; name: string; applied_id: number | null }[];
+  tunnel: boolean;
+  links: {
+    name: string; owner: string | null; remove: boolean;
+    configurations: { id: number; name: string; action: 'remove' | 'reroute' | 'cleanup'; subscriptions: number[] }[];
+  }[];
+}
+
 export interface NodeDetail {
   now: Epoch;
   sync_path: string;            // secret agent path, for building install commands
@@ -113,6 +128,7 @@ export interface NodeDetail {
   installer_url: string;
   telemetry: Telemetry;
   node: NodeBrief & {
+    relay_clients?: { id: number; name: string; last_seen: Epoch | null; applied: boolean; selected: boolean }[];
     network: { addresses: { local: string; device: string }[]; sampled_at: Epoch | null; complete: boolean };  // IPv4s seen on the machine
     bar: NodeBar;
     key: string;                // 64-hex node secret (sensitive)

@@ -189,6 +189,16 @@ def upgrade_613(conn):
  applied_id INTEGER REFERENCES node_relays(node_id))""")
 
 
+def upgrade_614(conn):
+    if "bound_ip" not in {row[1] for row in conn.execute("PRAGMA table_info(node_relays)")}:
+        conn.execute("ALTER TABLE node_relays ADD COLUMN bound_ip TEXT NOT NULL DEFAULT ''")
+        # rc.2 copied the node's address mapping into listen. Auto mode still
+        # honors that mapping, without treating the external IP as a local pin.
+        conn.execute("UPDATE node_relays SET listen=''")
+    if "detached" not in {row[1] for row in conn.execute("PRAGMA table_info(relay_clients)")}:
+        conn.execute("ALTER TABLE relay_clients ADD COLUMN detached INTEGER NOT NULL DEFAULT 0")
+
+
 # user_version -> (backup suffix, step to the next version). 603 is 0.6.0.
 UPGRADES = {
     603: (".pre-0.6.4.bak", upgrade_604),
@@ -201,4 +211,5 @@ UPGRADES = {
     610: (".pre-611.bak", upgrade_611),
     611: (".pre-612.bak", upgrade_612),
     612: (".pre-613.bak", upgrade_613),
+    613: (".pre-614.bak", upgrade_614),
 }
